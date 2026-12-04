@@ -632,7 +632,16 @@ public sealed class AmbientContextGeneratorTests
         return MetadataReference.CreateFromImage(stream.ToArray());
     }
 
-    private static IEnumerable<MetadataReference> GetReferences()
+    // Loaded once per test process. Creating the references anew for every test re-reads the metadata of
+    // every framework assembly, which costs enough memory across parallel test processes to exhaust a CI runner.
+    private static readonly MetadataReference[] s_references = LoadReferences().ToArray();
+
+    private static MetadataReference[] GetReferences()
+    {
+        return s_references;
+    }
+
+    private static IEnumerable<MetadataReference> LoadReferences()
     {
         var trustedPlatformAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
             .Split(Path.PathSeparator)

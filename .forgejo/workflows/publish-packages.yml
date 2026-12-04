@@ -80,7 +80,7 @@ jobs:
         run: |
           echo "==> Testing AmbientContext with coverage"
           mkdir -p artifacts/test-results
-          dotnet test AmbientContext.slnx --configuration Release --no-build --coverage --coverage-output artifacts/test-results/coverage.cobertura.xml --coverage-output-format cobertura
+          dotnet test AmbientContext.slnx --configuration Release --no-build --max-parallel-test-modules 2 --coverage --coverage-output artifacts/test-results/coverage.cobertura.xml --coverage-output-format cobertura
 
       - name: Pack
         run: |

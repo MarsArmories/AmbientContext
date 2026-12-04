@@ -656,7 +656,92 @@ public sealed class AmbientContextAnalyzerTests
         diagnostics.Should().BeEmpty();
     }
 
-    private static async Task<IReadOnlyCollection<Diagnostic>> RunAnalyzerAsync(string source)
+    [TestMethod]
+    [DataRow("Helper.FireAndForget();")]
+    [DataRow("await Helper.FireAndForgetAsync();")]
+    [DataRow("Helper.StartsThread();")]
+    [DataRow("var dropped = Helper.Scheduled();")]
+    [DataRow("Helper.Scheduled();")]
+    [DataRow("Helper.Outer();")]
+    [DataRow("Helper.DropsWhatItWasHanded();")]
+    [DataRow("1.Detach();")]
+    public async Task Warns_when_a_called_method_starts_detached_work(string body)
+    {
+        var diagnostics = await RunAnalyzerAsync(
+            $$"""
+            using System;
+            using System.Threading.Tasks;
+
+            public sealed class Worker
+            {
+                public async Task Run(ClientIdContext context)
+                {
+                    await context.ExecuteAsClientIdAsync(Guid.NewGuid(), async ct =>
+                    {
+                        {{body}}
+                        await Task.CompletedTask;
+                    });
+                }
+            }
+            """,
+            HelperSource);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0009");
+    }
+
+    [TestMethod]
+    [DataRow("await Helper.Scheduled();")]
+    [DataRow("await Helper.AwaitsItsWork();")]
+    [DataRow("Helper.Suppressed();")]
+    [DataRow("Helper.Recursive(3);")]
+    [DataRow("context.ExecuteWithoutClientId(() => Helper.FireAndForget());")]
+    [DataRow("AmbientContext.Core.AmbientContextFlow.SuppressFor(() => Helper.FireAndForget());")]
+    [DataRow("Helper.Harmless();")]
+    public async Task Does_not_warn_when_a_called_method_keeps_its_work_inside_the_scope(string body)
+    {
+        var diagnostics = await RunAnalyzerAsync(
+            $$"""
+            using System;
+            using System.Threading.Tasks;
+
+            public sealed class Worker
+            {
+                public async Task Run(ClientIdContext context)
+                {
+                    await context.ExecuteAsClientIdAsync(Guid.NewGuid(), async ct =>
+                    {
+                        {{body}}
+                        await Task.CompletedTask;
+                    });
+                }
+            }
+            """,
+            HelperSource);
+
+        diagnostics.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public async Task Does_not_warn_for_detached_work_in_a_method_no_scope_calls()
+    {
+        var diagnostics = await RunAnalyzerAsync(
+            """
+            public sealed class Worker
+            {
+                public void Run()
+                {
+                    Helper.FireAndForget();
+                }
+            }
+            """,
+            HelperSource);
+
+        diagnostics.Should().BeEmpty();
+    }
+
+    private static async Task<IReadOnlyCollection<Diagnostic>> RunAnalyzerAsync(
+        string source,
+        params string[] additionalSources)
     {
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         var compilation = CSharpCompilation.Create(
@@ -665,7 +750,7 @@ public sealed class AmbientContextAnalyzerTests
             {
                 CSharpSyntaxTree.ParseText(source, parseOptions),
                 CSharpSyntaxTree.ParseText(SupportSource, parseOptions)
-            },
+            }.Concat(additionalSources.Select(additional => CSharpSyntaxTree.ParseText(additional, parseOptions))),
             GetReferences(),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
@@ -691,6 +776,39 @@ public sealed class AmbientContextAnalyzerTests
             MetadataReference.CreateFromFile(typeof(AmbientContextFlow).Assembly.Location)
         });
     }
+
+    // Declared in its own syntax tree: helpers usually live in a different file from the scope that calls them.
+    private const string HelperSource = """
+        using System.Threading;
+        using System.Threading.Tasks;
+
+        public static class Helper
+        {
+            public static void FireAndForget() { _ = Task.Run(() => 1); }
+
+            public static async Task FireAndForgetAsync() { _ = Task.Run(() => 1); await Task.Yield(); }
+
+            public static void StartsThread() => new Thread(() => { }).Start();
+
+            public static Task<int> Scheduled() => Task.Run(() => 1);
+
+            public static void Outer() { Middle(); }
+
+            private static void Middle() => FireAndForget();
+
+            public static void DropsWhatItWasHanded() { Scheduled(); }
+
+            public static void Detach(this int value) { ThreadPool.QueueUserWorkItem(_ => { }); }
+
+            public static async Task AwaitsItsWork() { await Scheduled(); await Task.Run(() => 1); }
+
+            public static void Suppressed() { using (ExecutionContext.SuppressFlow()) { _ = Task.Run(() => 1); } }
+
+            public static int Recursive(int depth) => depth == 0 ? 0 : Recursive(depth - 1);
+
+            public static int Harmless() => 1;
+        }
+        """;
 
     private const string DbPreamble = """
             using System;

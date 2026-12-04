@@ -65,4 +65,14 @@ internal static class AmbientContextAnalyzerDiagnosticDescriptors
         Category,
         DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
+
+    // Reported once every method in the compilation has been analyzed, which the CompilationEnd tag declares.
+    public static readonly DiagnosticDescriptor DetachedWorkInCalledMethod = new(
+        "MAAC0009",
+        "Method called inside ambient context scope starts detached work",
+        "'{0}' starts work that is not observed, so that work keeps the ambient value after the scope ends; observe the work, or call '{0}' within the context's ExecuteWithout method, ExecutionContext.SuppressFlow, or AmbientContextFlow.SuppressFor",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        customTags: WellKnownDiagnosticTags.CompilationEnd);
 }

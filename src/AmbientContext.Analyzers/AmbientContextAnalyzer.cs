@@ -19,6 +19,10 @@ public sealed class AmbientContextAnalyzer : DiagnosticAnalyzer
     private const string GeneratorName = "AmbientContext.Generators";
     private const string ScopeMethodPrefix = "ExecuteAs";
     private const string ClearingMethodPrefix = "ExecuteWithout";
+    private const string RuntimeMetadataName = "AmbientContext.Core.AmbientContextRuntime`2";
+
+    // How many calls deep a method called from a scope is followed when looking for detached work.
+    private const int CallDepthLimit = 4;
 
     /// <inheritdoc />
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
@@ -29,18 +33,38 @@ public sealed class AmbientContextAnalyzer : DiagnosticAnalyzer
             AmbientContextAnalyzerDiagnosticDescriptors.DeferredResult,
             AmbientContextAnalyzerDiagnosticDescriptors.OptionalReadInQueryFilter,
             AmbientContextAnalyzerDiagnosticDescriptors.CapturedByDbContext,
-            AmbientContextAnalyzerDiagnosticDescriptors.ThreadStart);
+            AmbientContextAnalyzerDiagnosticDescriptors.ThreadStart,
+            AmbientContextAnalyzerDiagnosticDescriptors.DetachedWorkInCalledMethod);
 
     /// <inheritdoc />
     public override void Initialize(AnalysisContext context)
     {
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
-        context.RegisterSyntaxNodeAction(AnalyzeScope, SyntaxKind.InvocationExpression);
-        context.RegisterSyntaxNodeAction(AnalyzeAmbientRead, SyntaxKind.SimpleMemberAccessExpression);
+        context.RegisterCompilationStartAction(static start =>
+        {
+            // Nothing here can apply to a project that does not use the library, so stay out of its way.
+            if (start.Compilation.GetTypeByMetadataName(RuntimeMetadataName) is null)
+            {
+                return;
+            }
+
+            // Per-compilation state lives in this closure; an analyzer instance is shared between compilations.
+            var calls = new CallGraph(CallDepthLimit);
+
+            start.RegisterSyntaxNodeAction(
+                nodeContext => AnalyzeScope(nodeContext, calls),
+                SyntaxKind.InvocationExpression);
+            start.RegisterSyntaxNodeAction(
+                nodeContext => CollectMethodFacts(nodeContext, calls),
+                SyntaxKind.MethodDeclaration,
+                SyntaxKind.LocalFunctionStatement);
+            start.RegisterSyntaxNodeAction(AnalyzeAmbientRead, SyntaxKind.SimpleMemberAccessExpression);
+            start.RegisterCompilationEndAction(calls.Report);
+        });
     }
 
-    private static void AnalyzeScope(SyntaxNodeAnalysisContext context)
+    private static void AnalyzeScope(SyntaxNodeAnalysisContext context, CallGraph calls)
     {
         var invocation = (InvocationExpressionSyntax)context.Node;
 
@@ -63,67 +87,196 @@ public sealed class AmbientContextAnalyzer : DiagnosticAnalyzer
 
         foreach (var scopeDelegate in delegates)
         {
-            ReportDetachedWork(context, scopeMethod, scopeDelegate);
+            ReportDetachedWork(context, scopeMethod, scopeDelegate, calls);
         }
     }
 
     private static void ReportDetachedWork(
         SyntaxNodeAnalysisContext context,
         IMethodSymbol scopeMethod,
-        AnonymousFunctionExpressionSyntax scopeDelegate)
+        AnonymousFunctionExpressionSyntax scopeDelegate,
+        CallGraph calls)
     {
+        var semanticModel = context.SemanticModel;
+        var cancellationToken = context.CancellationToken;
+
         foreach (var candidate in scopeDelegate.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
-            if (GetInvokedName(candidate) is not ("Run" or "StartNew" or "QueueUserWorkItem" or "Start") ||
-                context.SemanticModel.GetSymbolInfo(candidate, context.CancellationToken).Symbol
-                    is not IMethodSymbol scheduler)
+            if (semanticModel.GetSymbolInfo(candidate, cancellationToken).Symbol is not IMethodSymbol target)
             {
                 continue;
             }
 
-            var descriptor = (scheduler.Name, GetFullMetadataName(scheduler.ContainingType)) switch
-            {
-                ("Run", "System.Threading.Tasks.Task") => AmbientContextAnalyzerDiagnosticDescriptors.TaskRun,
-                ("StartNew", "System.Threading.Tasks.TaskFactory") =>
-                    AmbientContextAnalyzerDiagnosticDescriptors.TaskFactoryStartNew,
-                ("QueueUserWorkItem", "System.Threading.ThreadPool") =>
-                    AmbientContextAnalyzerDiagnosticDescriptors.ThreadPoolQueue,
-                ("Start", "System.Threading.Thread") => AmbientContextAnalyzerDiagnosticDescriptors.ThreadStart,
-                _ => null
-            };
+            var descriptor = GetSchedulerDescriptor(target);
+            var isCallIntoSource = descriptor is null && IsFollowable(target);
 
-            if (descriptor is null)
+            if (descriptor is null && !isCallIntoSource)
             {
                 continue;
             }
+
+            var usage = GetResultUsage(candidate, scopeDelegate, semanticModel, cancellationToken);
 
             // A task that is awaited or handed back still belongs to the scope and legitimately reads the
             // ambient value. Thread pool items and threads have no result to observe, so they are always
             // detached.
-            var returnsTask = scheduler.ContainingType.Name is "Task" or "TaskFactory";
-
-            if (returnsTask &&
-                IsResultObserved(candidate, scopeDelegate, context.SemanticModel, context.CancellationToken))
+            if (descriptor is not null && ReturnsTask(target) && usage != ResultUsage.Dropped)
             {
                 continue;
             }
 
-            if (IsFlowCutOff(candidate, scopeDelegate, scopeMethod, context.SemanticModel, context.CancellationToken))
+            if (IsFlowCutOff(candidate, scopeDelegate, scopeMethod, semanticModel, cancellationToken))
             {
                 continue;
             }
 
-            context.ReportDiagnostic(Diagnostic.Create(descriptor, candidate.GetLocation()));
+            if (descriptor is not null)
+            {
+                context.ReportDiagnostic(Diagnostic.Create(descriptor, candidate.GetLocation()));
+            }
+            else if (!IsDeclaredWithin(target, scopeDelegate))
+            {
+                // What the called method does is only known once every method has been analyzed, so the
+                // verdict on this call is deferred to the end of the compilation. A local function declared
+                // inside the delegate is skipped: its body was already inspected above as part of the delegate.
+                calls.AddScopeCall(candidate.GetLocation(), Normalize(target), usage);
+            }
         }
     }
 
     /// <summary>
-    /// Determines whether the task produced by <paramref name="invocation"/> is consumed: awaited, returned,
-    /// passed on, or stored somewhere it can be observed later.
+    /// Records what one method does with work it schedules, for calls made to it from an ambient scope.
     /// </summary>
-    private static bool IsResultObserved(
+    private static void CollectMethodFacts(SyntaxNodeAnalysisContext context, CallGraph calls)
+    {
+        var declaration = context.Node;
+        var semanticModel = context.SemanticModel;
+        var cancellationToken = context.CancellationToken;
+        MethodFacts? facts = null;
+
+        foreach (var candidate in declaration.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            if (semanticModel.GetSymbolInfo(candidate, cancellationToken).Symbol is not IMethodSymbol target)
+            {
+                continue;
+            }
+
+            var descriptor = GetSchedulerDescriptor(target);
+
+            if (descriptor is null && !IsFollowable(target))
+            {
+                continue;
+            }
+
+            if (IsFlowCutOff(candidate, declaration, scopeMethod: null, semanticModel, cancellationToken))
+            {
+                continue;
+            }
+
+            facts ??= new MethodFacts();
+            var usage = GetResultUsage(candidate, declaration, semanticModel, cancellationToken);
+
+            // "Returned" only describes this method when the return belongs to it rather than to a lambda or
+            // local function inside it, and when the method has something to return.
+            if (usage == ResultUsage.Returned && GetEnclosingFunction(candidate) != declaration)
+            {
+                usage = ResultUsage.Observed;
+            }
+
+            if (descriptor is null)
+            {
+                facts.Calls.Add(new Call(Normalize(target), usage));
+            }
+            else if (!ReturnsTask(target) || usage == ResultUsage.Dropped)
+            {
+                facts.DropsWork = true;
+            }
+            else if (usage == ResultUsage.Returned)
+            {
+                facts.ReturnsScheduledTask = true;
+            }
+        }
+
+        if (facts is not null && semanticModel.GetDeclaredSymbol(declaration, cancellationToken) is IMethodSymbol method)
+        {
+            if (method.ReturnsVoid)
+            {
+                // void M() => Task.Run(...) has the shape of a return but nothing receives the task.
+                facts.DropsWork |= facts.ReturnsScheduledTask;
+                facts.ReturnsScheduledTask = false;
+            }
+
+            calls.AddMethod(method, facts);
+        }
+    }
+
+    private static DiagnosticDescriptor? GetSchedulerDescriptor(IMethodSymbol method)
+    {
+        // The name check is redundant with the switch below but avoids building the type name for the
+        // overwhelming majority of calls.
+        if (method.Name is not ("Run" or "StartNew" or "QueueUserWorkItem" or "Start"))
+        {
+            return null;
+        }
+
+        return (method.Name, GetFullMetadataName(method.ContainingType)) switch
+        {
+            ("Run", "System.Threading.Tasks.Task") => AmbientContextAnalyzerDiagnosticDescriptors.TaskRun,
+            ("StartNew", "System.Threading.Tasks.TaskFactory") =>
+                AmbientContextAnalyzerDiagnosticDescriptors.TaskFactoryStartNew,
+            ("QueueUserWorkItem", "System.Threading.ThreadPool") =>
+                AmbientContextAnalyzerDiagnosticDescriptors.ThreadPoolQueue,
+            ("Start", "System.Threading.Thread") => AmbientContextAnalyzerDiagnosticDescriptors.ThreadStart,
+            _ => null
+        };
+    }
+
+    private static bool ReturnsTask(IMethodSymbol scheduler)
+    {
+        return scheduler.ContainingType.Name is "Task" or "TaskFactory";
+    }
+
+    /// <summary>
+    /// Determines whether a called method has a body in this compilation that can be inspected.
+    /// </summary>
+    private static bool IsFollowable(IMethodSymbol method)
+    {
+        return method.MethodKind is MethodKind.Ordinary or MethodKind.ReducedExtension or MethodKind.LocalFunction &&
+            !Normalize(method).DeclaringSyntaxReferences.IsEmpty;
+    }
+
+    /// <summary>
+    /// Maps a call target to the symbol its declaration produces: unconstructed, and not in reduced extension
+    /// form.
+    /// </summary>
+    private static IMethodSymbol Normalize(IMethodSymbol method)
+    {
+        return (method.ReducedFrom ?? method).OriginalDefinition;
+    }
+
+    private static bool IsDeclaredWithin(IMethodSymbol method, SyntaxNode node)
+    {
+        return method.DeclaringSyntaxReferences.Any(reference =>
+            reference.SyntaxTree == node.SyntaxTree && node.Span.Contains(reference.Span));
+    }
+
+    private static SyntaxNode? GetEnclosingFunction(SyntaxNode node)
+    {
+        return node.Ancestors().FirstOrDefault(static ancestor =>
+            ancestor is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or BaseMethodDeclarationSyntax);
+    }
+
+    /// <summary>
+    /// Determines what happens to the value produced by <paramref name="invocation"/>: dropped, handed back
+    /// to the caller, or consumed in place by being awaited, passed on, or stored.
+    /// </summary>
+    /// <param name="invocation">The call whose result is examined.</param>
+    /// <param name="body">The function body that bounds the search for later uses of a local.</param>
+    /// <param name="semanticModel">The semantic model for the invocation's syntax tree.</param>
+    /// <param name="cancellationToken">A token that cancels the analysis.</param>
+    private static ResultUsage GetResultUsage(
         InvocationExpressionSyntax invocation,
-        AnonymousFunctionExpressionSyntax scopeDelegate,
+        SyntaxNode body,
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
@@ -152,33 +305,39 @@ public sealed class AmbientContextAnalyzer : DiagnosticAnalyzer
         switch (expression.Parent)
         {
             case ExpressionStatementSyntax:
-                return false;
+                return ResultUsage.Dropped;
 
             case AssignmentExpressionSyntax assignment when assignment.Right == expression:
                 return semanticModel.GetSymbolInfo(assignment.Left, cancellationToken).Symbol switch
                 {
-                    IDiscardSymbol => false,
-                    ILocalSymbol local => IsReferenced(local, assignment.Left),
-                    _ => true
+                    IDiscardSymbol => ResultUsage.Dropped,
+                    ILocalSymbol local => UsageOfLocal(local, assignment.Left),
+                    _ => ResultUsage.Observed
                 };
 
             case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }:
-                return semanticModel.GetDeclaredSymbol(declarator, cancellationToken) is not ILocalSymbol declared ||
-                    IsReferenced(declared, declarator);
+                return semanticModel.GetDeclaredSymbol(declarator, cancellationToken) is ILocalSymbol declared
+                    ? UsageOfLocal(declared, declarator)
+                    : ResultUsage.Observed;
 
-            // The expression body of a nested lambda: observed unless that lambda returns nothing.
-            case AnonymousFunctionExpressionSyntax nested when nested.ExpressionBody == expression:
-                return semanticModel.GetSymbolInfo(nested, cancellationToken).Symbol
-                    is not IMethodSymbol { ReturnsVoid: true };
+            // The expression body of a lambda: handed back unless that lambda returns nothing.
+            case AnonymousFunctionExpressionSyntax lambda when lambda.ExpressionBody == expression:
+                return semanticModel.GetSymbolInfo(lambda, cancellationToken).Symbol is IMethodSymbol { ReturnsVoid: true }
+                    ? ResultUsage.Dropped
+                    : ResultUsage.Returned;
+
+            case ReturnStatementSyntax:
+            case ArrowExpressionClauseSyntax:
+                return ResultUsage.Returned;
 
             default:
-                return true;
+                return ResultUsage.Observed;
         }
 
         // A local that nothing reads again is as discarded as "_ = Task.Run(...)".
-        bool IsReferenced(ILocalSymbol local, SyntaxNode definition)
+        ResultUsage UsageOfLocal(ILocalSymbol local, SyntaxNode definition)
         {
-            return scopeDelegate.DescendantNodes()
+            var isReadAgain = body.DescendantNodes()
                 .OfType<IdentifierNameSyntax>()
                 .Any(identifier =>
                     identifier != definition &&
@@ -186,21 +345,31 @@ public sealed class AmbientContextAnalyzer : DiagnosticAnalyzer
                     SymbolEqualityComparer.Default.Equals(
                         semanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol,
                         local));
+
+            return isReadAgain ? ResultUsage.Observed : ResultUsage.Dropped;
         }
     }
 
     /// <summary>
-    /// Determines whether work scheduled at <paramref name="node"/> is prevented from inheriting the scope's
-    /// ambient value.
+    /// Determines whether work scheduled at <paramref name="node"/> is prevented from inheriting the ambient
+    /// value by something between it and <paramref name="boundary"/>.
     /// </summary>
+    /// <param name="node">The scheduling call.</param>
+    /// <param name="boundary">The enclosing function at which the search stops.</param>
+    /// <param name="scopeMethod">
+    /// The <c>ExecuteAs</c> method whose value is in question, or <see langword="null"/> when the scope is not
+    /// known and only wholesale flow suppression counts.
+    /// </param>
+    /// <param name="semanticModel">The semantic model for the node's syntax tree.</param>
+    /// <param name="cancellationToken">A token that cancels the analysis.</param>
     private static bool IsFlowCutOff(
         SyntaxNode node,
-        AnonymousFunctionExpressionSyntax scopeDelegate,
-        IMethodSymbol scopeMethod,
+        SyntaxNode boundary,
+        IMethodSymbol? scopeMethod,
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
-        for (var current = node; current != scopeDelegate && current.Parent is { } parent; current = parent)
+        for (var current = node; current != boundary && current.Parent is { } parent; current = parent)
         {
             switch (parent)
             {
@@ -224,7 +393,7 @@ public sealed class AmbientContextAnalyzer : DiagnosticAnalyzer
 
                 case InvocationExpressionSyntax wrapper
                     when semanticModel.GetSymbolInfo(wrapper, cancellationToken).Symbol is IMethodSymbol method &&
-                        (IsSuppressFor(method) || IsClearingScopeFor(method, scopeMethod)):
+                        (IsSuppressFor(method) || (scopeMethod is not null && IsClearingScopeFor(method, scopeMethod))):
                     return true;
             }
         }
@@ -424,7 +593,7 @@ public sealed class AmbientContextAnalyzer : DiagnosticAnalyzer
     {
         return type is not null &&
             (IsGeneratedByAmbientContext(type) ||
-             GetFullMetadataName(type.OriginalDefinition) == "AmbientContext.Core.AmbientContextRuntime`2");
+             GetFullMetadataName(type.OriginalDefinition) == RuntimeMetadataName);
     }
 
     private static bool IsInsideQueryFilter(

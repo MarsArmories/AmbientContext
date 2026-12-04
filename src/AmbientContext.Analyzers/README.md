@@ -13,7 +13,9 @@ The analyzers identify ambient context usage that runs outside, or captures a st
 
 Detached-work warnings are not reported inside the context's `ExecuteWithout*` method, a `using` of `ExecutionContext.SuppressFlow()`, or `AmbientContextFlow.SuppressFor`.
 
-The rules inspect the lambda passed to the scope method. Work started by a method that the lambda calls is not followed, and a manual `AsyncFlowControl.Undo()` pattern is not recognized as suppression.
+Detached work is also reported when it is started by a method that the scope calls (`MAAC0009`). Calls are followed a few levels deep through methods declared in the same project; calls through interfaces, delegates, and other assemblies are not followed. `MAAC0009` is produced at the end of compilation, so it appears on build rather than while typing.
+
+A manual `AsyncFlowControl.Undo()` pattern is not recognized as suppression.
 
 ## Installation
 

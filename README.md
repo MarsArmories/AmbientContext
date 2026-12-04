@@ -124,6 +124,18 @@ Nested scopes restore the previous value when they complete. Different contexts 
 
 Exceptions inside `ExecuteAs*Async` do not leak context state. The previous value is restored whether the delegate completes or throws, and the delegate's exception is never replaced by a scope error.
 
+If the ambient value is replaced or cleared underneath a scope, for example by `ExecutionContext.Restore` inside the delegate, the scope throws `AmbientContextStackCorruptionException` when it ends, even though the delegate completed. This is deliberate: part of the delegate ran under a different value than the scope established, so its result is not returned as if nothing had happened.
+
+## Long-Lived Objects
+
+Anything created inside a scope that outlives it can keep the scope's value. This is the most serious trap when the ambient value isolates tenants, because the value then reaches work that belongs to someone else:
+
+* A `System.Threading.Timer` captures the `ExecutionContext` when it is constructed, and every tick runs with it. Create timers outside any scope or inside `ExecuteWithout*`. The analyzers report this as `MAAC0010`.
+* A `Lazy<T>`, cache entry, or singleton that reads `Current` while it is being built stores that one value for every later caller, whichever scope they are in. Cache per value (for example, keyed by tenant), or read `Current` at the point of use instead of at construction.
+* Registrations such as `CancellationToken.Register` and event handlers capture the `ExecutionContext` too. They are fine when they live no longer than the scope.
+
+No analyzer can see cached values, so treat any `Current` read whose result is stored as something to review.
+
 ## Shared Across Service Providers
 
 Each context has one ambient value per asynchronous flow, shared by every service provider in the process. A value established through `IClientIdContext` resolved from one container is visible through `IClientIdAccessor` resolved from another, which keeps integration tests that build their own containers consistent with the application under test. Concurrent flows, such as parallel requests or parallel tests, still observe only their own values.
@@ -206,7 +218,7 @@ Reading `Current` makes this failure loud: enumeration outside a scope throws `A
 
 `AmbientContext.Analyzers` reports:
 
-* Detached work started inside `ExecuteAs*` and `ExecuteAs*Async` lambdas: a `Task.Run` or `Task.Factory.StartNew` whose task is dropped, `ThreadPool.QueueUserWorkItem`, and `Thread.Start`. Tasks that are awaited, returned, or stored are not reported, and neither is work scheduled inside `ExecuteWithout*`, `ExecutionContext.SuppressFlow`, or `AmbientContextFlow.SuppressFor`.
+* Detached work started inside `ExecuteAs*` and `ExecuteAs*Async` lambdas: a `Task.Run` or `Task.Factory.StartNew` whose task is dropped, `ThreadPool.QueueUserWorkItem`, `Thread.Start`, and a `System.Threading.Timer` that is created there. Tasks that are awaited, returned, or stored are not reported, and neither is work scheduled inside `ExecuteWithout*`, `ExecutionContext.SuppressFlow`, or `AmbientContextFlow.SuppressFor`.
 * Deferred queries and sequences returned from an ambient scope. `IQueryable<T>` and `IAsyncEnumerable<T>` results are always reported. An `IEnumerable<T>` result is reported only when the delegate visibly returns a lazy sequence, such as a LINQ operator, a query expression, or an iterator method, because the same interface also fronts materialized lists.
 * Entity Framework Core query filters that read optional ambient values, directly or through a `DbContext` property or method that the filter calls.
 * Ambient values captured once by a `DbContext` constructor, field initializer, or `OnModelCreating`.
@@ -265,6 +277,12 @@ See the [integration patterns guide](docs/integration-patterns.md) for:
 * Entity Framework Core query filters, DbContext pooling, and work without an ambient scope.
 * Integration testing with `WebApplicationFactory` and `TestServer`.
 * Multiple ambient values and fire-and-forget work.
+
+## Building
+
+Building needs the .NET 11 SDK, and running the tests also needs the .NET 10 runtime. The dev container provides both. `sh eng/ci.sh all` runs restore, the formatting check, build, and tests exactly as continuous integration does; both the GitHub and the Forgejo workflows call that script.
+
+The source that the generator emits is public API. It is pinned by snapshot files under `test/AmbientContext.Generator.Tests/Snapshots`; see `GeneratedSourceSnapshotTests` for how to accept an intended change.
 
 ## Resources
 

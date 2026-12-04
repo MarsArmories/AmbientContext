@@ -717,7 +717,7 @@ public sealed class AmbientContextGeneratorTests
     // every framework assembly, which costs enough memory across parallel test processes to exhaust a CI runner.
     private static readonly MetadataReference[] s_references = LoadReferences().ToArray();
 
-    private static MetadataReference[] GetReferences()
+    internal static MetadataReference[] GetReferences()
     {
         return s_references;
     }

@@ -6,7 +6,7 @@
 
 The analyzers identify ambient context usage that runs outside, or captures a stale value from, an ambient scope:
 
-* Detached work started inside generated `ExecuteAs*` and `ExecuteAs*Async` scopes: a `Task.Run` or `Task.Factory.StartNew` whose task is dropped, `ThreadPool.QueueUserWorkItem`, and `Thread.Start`. Such work captures the current `ExecutionContext` and keeps observing ambient values after the scope has completed. Tasks that are awaited, returned, or stored are not reported.
+* Detached work started inside generated `ExecuteAs*` and `ExecuteAs*Async` scopes: a `Task.Run` or `Task.Factory.StartNew` whose task is dropped, `ThreadPool.QueueUserWorkItem`, `Thread.Start`, and a `System.Threading.Timer` that is created there. Such work captures the current `ExecutionContext` and keeps observing ambient values after the scope has completed. Tasks that are awaited, returned, or stored are not reported.
 * Deferred queries and sequences returned from a scope, which run without the ambient value when enumerated later. An `IEnumerable<T>` result is reported only when the delegate visibly returns a lazy sequence.
 * Entity Framework Core query filters that use `CurrentOrDefault`, `HasCurrent`, or `TryGetCurrent`, directly or through a `DbContext` member, which can silently disable the filter outside a scope.
 * Ambient values read once by a `DbContext` constructor, field or property initializer, or `OnModelCreating`, which apply that value to later queries.
@@ -29,7 +29,7 @@ For direct project references, keep the analyzer private to the consuming projec
 
 ```xml
 <PackageReference Include="MarsArmories.AmbientContext.Analyzers"
-                  Version="3.0.0"
+                  Version="<version>"
                   PrivateAssets="all" />
 ```
 

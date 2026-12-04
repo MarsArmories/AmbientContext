@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using AmbientContext.Analyzers;
 using AmbientContext.Core;
+using AmbientContext.Generators;
 using AwesomeAssertions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -22,7 +23,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public async Task Run(ClientIdContext context)
+                public async Task Run(IClientIdContext context)
                 {
                     await context.ExecuteAsClientIdAsync(Guid.NewGuid(), async ct =>
                     {
@@ -46,7 +47,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public async Task Run(ClientIdContext context)
+                public async Task Run(IClientIdContext context)
                 {
                     await context.ExecuteAsClientIdAsync(Guid.NewGuid(), async ct =>
                     {
@@ -75,7 +76,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public async Task Run(ClientIdContext context)
+                public async Task Run(IClientIdContext context)
                 {
                     await context.ExecuteAsClientIdAsync(Guid.NewGuid(), async ct =>
                     {
@@ -103,7 +104,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public async Task Run(ClientIdContext context)
+                public async Task Run(IClientIdContext context)
                 {
                     await context.ExecuteAsClientIdAsync(Guid.NewGuid(), async ct =>
                     {
@@ -127,7 +128,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public async Task Run(ClientIdContext context)
+                public async Task Run(IClientIdContext context)
                 {
                     await context.ExecuteAsClientIdAsync(Guid.NewGuid(), async ct =>
                     {
@@ -203,7 +204,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public Task Run(ClientIdContext context)
+                public Task Run(IClientIdContext context)
                 {
                     return context.ExecuteAsClientId(Guid.NewGuid(), async () =>
                     {
@@ -231,7 +232,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public Task<{{type}}> Run(ClientIdContext context)
+                public Task<{{type}}> Run(IClientIdContext context)
                 {
                     return context.ExecuteAsClientIdAsync(Guid.NewGuid(), _ => {{expression}});
                 }
@@ -256,7 +257,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public IQueryable<int> Run(ClientIdContext context, IQueryable<int> source)
+                public IQueryable<int> Run(IClientIdContext context, IQueryable<int> source)
                 {
                     return context.ExecuteAsClientId(Guid.NewGuid(), () => source.Where(item => item > 0));
                 }
@@ -277,7 +278,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public async Task Run(ClientIdContext context, IQueryable<int> source)
+                public async Task Run(IClientIdContext context, IQueryable<int> source)
                 {
                     List<int> list = await context.ExecuteAsClientIdAsync(
                         Guid.NewGuid(),
@@ -395,7 +396,7 @@ public sealed class AmbientContextAnalyzerTests
             {
                 private Task? _pending;
 
-                public async Task Run(ClientIdContext context)
+                public async Task Run(IClientIdContext context)
                 {
                     await context.ExecuteAsClientIdAsync(Guid.NewGuid(), async ct =>
                     {
@@ -417,7 +418,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public Task Run(ClientIdContext context)
+                public Task Run(IClientIdContext context)
                 {
                     return context.ExecuteAsClientIdAsync(Guid.NewGuid(), ct => Task.Run(() => { }, ct));
                 }
@@ -440,7 +441,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public async Task Run(ClientIdContext context)
+                public async Task Run(IClientIdContext context)
                 {
                     await context.ExecuteAsClientIdAsync(Guid.NewGuid(), async ct =>
                     {
@@ -468,7 +469,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public void Run(ClientIdContext context)
+                public void Run(IClientIdContext context)
                 {
                     context.ExecuteAsClientId(Guid.NewGuid(), () =>
                     {
@@ -491,7 +492,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public void Run(ClientIdContext context)
+                public void Run(IClientIdContext context)
                 {
                     context.ExecuteAsClientId(Guid.NewGuid(), () =>
                     {
@@ -519,7 +520,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public void Run(ClientIdContext context)
+                public void Run(IClientIdContext context)
                 {
                     context.ExecuteAsClientId(Guid.NewGuid(), () =>
                     {
@@ -544,7 +545,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public void Run(ClientIdContext context)
+                public void Run(IClientIdContext context)
                 {
                     context.ExecuteAsClientId(Guid.NewGuid(), () => new Thread(() => { }).Start());
                 }
@@ -569,7 +570,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public Task<IEnumerable<int>> Run(ClientIdContext context, IQueryable<int> source)
+                public Task<IEnumerable<int>> Run(IClientIdContext context, IQueryable<int> source)
                 {
                     return context.ExecuteAsClientIdAsync(Guid.NewGuid(), _ => {{expression}});
                 }
@@ -596,7 +597,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public IEnumerable<int> Run(ClientIdContext context, List<int> items)
+                public IEnumerable<int> Run(IClientIdContext context, List<int> items)
                 {
                     return context.ExecuteAsClientId<IEnumerable<int>>(Guid.NewGuid(), {{lambda}});
                 }
@@ -674,7 +675,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public async Task Run(ClientIdContext context)
+                public async Task Run(IClientIdContext context)
                 {
                     await context.ExecuteAsClientIdAsync(Guid.NewGuid(), async ct =>
                     {
@@ -706,7 +707,7 @@ public sealed class AmbientContextAnalyzerTests
 
             public sealed class Worker
             {
-                public async Task Run(ClientIdContext context)
+                public async Task Run(IClientIdContext context)
                 {
                     await context.ExecuteAsClientIdAsync(Guid.NewGuid(), async ct =>
                     {
@@ -739,18 +740,96 @@ public sealed class AmbientContextAnalyzerTests
         diagnostics.Should().BeEmpty();
     }
 
+    [TestMethod]
+    [DataRow("var timer = new Timer(_ => { }, null, 1000, 1000); GC.KeepAlive(timer);")]
+    [DataRow("Timer timer = new(_ => { }); GC.KeepAlive(timer);")]
+    [DataRow("_timer = new System.Threading.Timer(_ => { });")]
+    public async Task Warns_for_timer_created_inside_scope(string body)
+    {
+        var diagnostics = await RunAnalyzerAsync($$"""
+            using System;
+            using System.Threading;
+
+            public sealed class Worker
+            {
+                private Timer? _timer;
+
+                public void Run(IClientIdContext context)
+                {
+                    context.ExecuteAsClientId(Guid.NewGuid(), () =>
+                    {
+                        {{body}}
+                    });
+                }
+            }
+            """);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0010");
+    }
+
+    [TestMethod]
+    public async Task Does_not_warn_for_timer_created_without_the_ambient_value()
+    {
+        var diagnostics = await RunAnalyzerAsync("""
+            using System;
+            using System.Threading;
+
+            public sealed class Worker
+            {
+                private Timer? _timer;
+
+                public void Run(IClientIdContext context)
+                {
+                    context.ExecuteAsClientId(Guid.NewGuid(), () =>
+                    {
+                        context.ExecuteWithoutClientId(() => _timer = new Timer(_ => { }));
+                    });
+                }
+            }
+            """);
+
+        diagnostics.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public async Task Warns_when_a_called_method_creates_a_timer_or_calls_a_local_function_that_detaches()
+    {
+        var diagnostics = await RunAnalyzerAsync("""
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+
+            public sealed class Worker
+            {
+                private Timer? _timer;
+
+                public void Run(IClientIdContext context)
+                {
+                    context.ExecuteAsClientId(Guid.NewGuid(), () =>
+                    {
+                        StartTimer();
+                        Local();
+                    });
+
+                    void Local() { _ = Task.Run(() => 1); }
+                }
+
+                private void StartTimer() => _timer = new Timer(_ => { });
+            }
+            """);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0009", "MAAC0009");
+    }
+
     private static async Task<IReadOnlyCollection<Diagnostic>> RunAnalyzerAsync(
         string source,
         params string[] additionalSources)
     {
-        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         var compilation = CSharpCompilation.Create(
             "AmbientContext.AnalyzerTest",
-            new[]
-            {
-                CSharpSyntaxTree.ParseText(source, parseOptions),
-                CSharpSyntaxTree.ParseText(SupportSource, parseOptions)
-            }.Concat(additionalSources.Select(additional => CSharpSyntaxTree.ParseText(additional, parseOptions))),
+            additionalSources.Prepend(source)
+                .Select(text => CSharpSyntaxTree.ParseText(text, s_parseOptions))
+                .Concat(s_supportTrees.Value),
             GetReferences(),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
@@ -764,6 +843,31 @@ public sealed class AmbientContextAnalyzerTests
 
         return await analyzerCompilation.GetAnalyzerDiagnosticsAsync();
     }
+
+    private static readonly CSharpParseOptions s_parseOptions =
+        CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+
+    // The ClientId context that the tests use is produced by the real source generator rather than written
+    // out by hand, so the analyzer is always tested against the code consumers actually compile. Generated
+    // once: the output is the same for every test. Lazy, because static field initializers run in textual
+    // order and this depends on the references declared below.
+    private static readonly Lazy<SyntaxTree[]> s_supportTrees = new(static () =>
+    {
+        var supportTree = CSharpSyntaxTree.ParseText(SupportSource, s_parseOptions);
+        var compilation = CSharpCompilation.Create(
+            "AmbientContext.AnalyzerTest",
+            [supportTree],
+            GetReferences(),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var result = CSharpGeneratorDriver
+            .Create([new AmbientContextGenerator().AsSourceGenerator()], parseOptions: s_parseOptions)
+            .RunGenerators(compilation)
+            .GetRunResult();
+
+        result.Diagnostics.Should().BeEmpty();
+
+        return [supportTree, .. result.GeneratedTrees];
+    });
 
     // Loaded once per test process. Creating the references anew for every test re-reads the metadata of
     // every framework assembly, which costs enough memory across parallel test processes to exhaust a CI runner.
@@ -830,48 +934,13 @@ public sealed class AmbientContextAnalyzerTests
         """;
 
     private const string SupportSource = """
+        global using AmbientContext.AnalyzerTest.Generated;
+
         using System;
         using System.Linq.Expressions;
-        using System.Threading;
-        using System.Threading.Tasks;
+        using AmbientContext.Abstractions;
 
-        [System.CodeDom.Compiler.GeneratedCode("AmbientContext.Generators", "test")]
-        public sealed class ClientIdContext
-        {
-            public void ExecuteAsClientId(Guid value, Action action) => action();
-
-            public void ExecuteWithoutClientId(Action action) => action();
-
-            public TResult ExecuteAsClientId<TResult>(Guid value, Func<TResult> action) => action();
-
-            public Task ExecuteAsClientIdAsync(
-                Guid value,
-                Func<CancellationToken, Task> action,
-                CancellationToken cancellationToken = default)
-            {
-                return action(cancellationToken);
-            }
-
-            public Task<TResult> ExecuteAsClientIdAsync<TResult>(
-                Guid value,
-                Func<CancellationToken, Task<TResult>> action,
-                CancellationToken cancellationToken = default)
-            {
-                return action(cancellationToken);
-            }
-        }
-
-        [System.CodeDom.Compiler.GeneratedCode("AmbientContext.Generators", "test")]
-        public interface IClientIdAccessor
-        {
-            bool HasCurrent { get; }
-
-            Guid Current { get; }
-
-            Guid? CurrentOrDefault { get; }
-
-            bool TryGetCurrent(out Guid value);
-        }
+        [assembly: AmbientContext(typeof(Guid), "ClientId", Namespace = "AmbientContext.AnalyzerTest.Generated")]
 
         namespace Microsoft.EntityFrameworkCore
         {

@@ -34,7 +34,8 @@ public sealed class AmbientContextAnalyzer : DiagnosticAnalyzer
             AmbientContextAnalyzerDiagnosticDescriptors.OptionalReadInQueryFilter,
             AmbientContextAnalyzerDiagnosticDescriptors.CapturedByDbContext,
             AmbientContextAnalyzerDiagnosticDescriptors.ThreadStart,
-            AmbientContextAnalyzerDiagnosticDescriptors.DetachedWorkInCalledMethod);
+            AmbientContextAnalyzerDiagnosticDescriptors.DetachedWorkInCalledMethod,
+            AmbientContextAnalyzerDiagnosticDescriptors.TimerCreated);
 
     /// <inheritdoc />
     public override void Initialize(AnalysisContext context)
@@ -50,7 +51,7 @@ public sealed class AmbientContextAnalyzer : DiagnosticAnalyzer
             }
 
             // Per-compilation state lives in this closure; an analyzer instance is shared between compilations.
-            var calls = new CallGraph(CallDepthLimit);
+            var calls = new CallGraph(start.Compilation, CallDepthLimit);
 
             start.RegisterSyntaxNodeAction(
                 nodeContext => AnalyzeScope(nodeContext, calls),
@@ -100,7 +101,7 @@ public sealed class AmbientContextAnalyzer : DiagnosticAnalyzer
         var semanticModel = context.SemanticModel;
         var cancellationToken = context.CancellationToken;
 
-        foreach (var candidate in scopeDelegate.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        foreach (var candidate in GetCandidates(scopeDelegate, calls))
         {
             if (semanticModel.GetSymbolInfo(candidate, cancellationToken).Symbol is not IMethodSymbol target)
             {
@@ -154,7 +155,7 @@ public sealed class AmbientContextAnalyzer : DiagnosticAnalyzer
         var cancellationToken = context.CancellationToken;
         MethodFacts? facts = null;
 
-        foreach (var candidate in declaration.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        foreach (var candidate in GetCandidates(declaration, calls))
         {
             if (semanticModel.GetSymbolInfo(candidate, cancellationToken).Symbol is not IMethodSymbol target)
             {
@@ -210,8 +211,51 @@ public sealed class AmbientContextAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    /// <summary>
+    /// Finds the calls and object creations under <paramref name="root"/> that could schedule work or lead to a
+    /// method that does, judged by name alone.
+    /// </summary>
+    /// <remarks>
+    /// Binding a call is the expensive part of this analysis and every method body in the compilation passes
+    /// through it. Most calls go to framework methods that are neither schedulers nor declared in source, and
+    /// the name is enough to discard those without binding them.
+    /// </remarks>
+    private static IEnumerable<ExpressionSyntax> GetCandidates(SyntaxNode root, CallGraph calls)
+    {
+        foreach (var node in root.DescendantNodes())
+        {
+            switch (node)
+            {
+                case InvocationExpressionSyntax invocation
+                    when GetInvokedName(invocation) is { } name &&
+                        (name is "Run" or "StartNew" or "QueueUserWorkItem" or "Start" || calls.MayBeDeclaredInSource(name, node)):
+                    yield return invocation;
+                    break;
+
+                // new() has no type name to test, so it is always bound.
+                case ImplicitObjectCreationExpressionSyntax implicitCreation:
+                    yield return implicitCreation;
+                    break;
+
+                case ObjectCreationExpressionSyntax { Type: var type } creation
+                    when (type as SimpleNameSyntax ?? (type as QualifiedNameSyntax)?.Right)?.Identifier.ValueText == "Timer":
+                    yield return creation;
+                    break;
+            }
+        }
+    }
+
     private static DiagnosticDescriptor? GetSchedulerDescriptor(IMethodSymbol method)
     {
+        // A System.Threading.Timer captures the ExecutionContext when it is constructed and replays it on
+        // every tick, long after the scope that created it has ended.
+        if (method.MethodKind == MethodKind.Constructor)
+        {
+            return GetFullMetadataName(method.ContainingType) == "System.Threading.Timer"
+                ? AmbientContextAnalyzerDiagnosticDescriptors.TimerCreated
+                : null;
+        }
+
         // The name check is redundant with the switch below but avoids building the type name for the
         // overwhelming majority of calls.
         if (method.Name is not ("Run" or "StartNew" or "QueueUserWorkItem" or "Start"))
@@ -270,12 +314,12 @@ public sealed class AmbientContextAnalyzer : DiagnosticAnalyzer
     /// Determines what happens to the value produced by <paramref name="invocation"/>: dropped, handed back
     /// to the caller, or consumed in place by being awaited, passed on, or stored.
     /// </summary>
-    /// <param name="invocation">The call whose result is examined.</param>
+    /// <param name="invocation">The call or object creation whose result is examined.</param>
     /// <param name="body">The function body that bounds the search for later uses of a local.</param>
     /// <param name="semanticModel">The semantic model for the invocation's syntax tree.</param>
     /// <param name="cancellationToken">A token that cancels the analysis.</param>
     private static ResultUsage GetResultUsage(
-        InvocationExpressionSyntax invocation,
+        ExpressionSyntax invocation,
         SyntaxNode body,
         SemanticModel semanticModel,
         CancellationToken cancellationToken)

@@ -8,7 +8,10 @@
     <PackageTags>ambient-context;asynclocal;source-generator;dependency-injection;hosting;dotnet</PackageTags>
     <IsPackable>true</IsPackable>
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion Condition="'$(VersionPrefix)' != '3.0.0'">3.0.0</PackageValidationBaselineVersion>
+    <!-- Every release is checked for breaking changes against the first release of its major version. That
+         first release is where breaking changes are allowed, so it has no baseline. -->
+    <MajorBaselineVersion>$([System.Version]::Parse('$(VersionPrefix)').Major).0.0</MajorBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(VersionPrefix)' != '$(MajorBaselineVersion)'">$(MajorBaselineVersion)</PackageValidationBaselineVersion>
     <ArtifactsConfiguration>$([System.String]::Copy('$(Configuration)').ToLowerInvariant())</ArtifactsConfiguration>
     <!-- AmbientContext.Abstractions ships inside this package rather than as a package of its own. These hooks
          run once per target framework during pack, so a new target framework needs no change here. -->

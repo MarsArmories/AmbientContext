@@ -4,6 +4,7 @@
     <ProjectReference Include="..\..\src\AmbientContext.Core\AmbientContext.Core.csproj" />
     <ProjectReference Include="..\..\src\AmbientContext.Analyzers\AmbientContext.Analyzers.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
     <ProjectReference Include="..\..\src\AmbientContext.Analyzers\AmbientContext.Analyzers.csproj" />
+    <ProjectReference Include="..\..\src\AmbientContext.Generators\AmbientContext.Generators.csproj" />
     <PackageReference Include="AwesomeAssertions" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
   </ItemGroup>

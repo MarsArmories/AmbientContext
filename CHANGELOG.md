@@ -17,6 +17,7 @@ All notable changes to this project are documented in this file.
 * Added analyzer rule `MAAC0007` for ambient values captured by a `DbContext` constructor, initializer, or `OnModelCreating`.
 * Added analyzer rule `MAAC0008` for `Thread.Start` inside an ambient context scope.
 * Added analyzer rule `MAAC0009` for a method called inside an ambient context scope that starts detached work, followed through calls to other methods in the same compilation.
+* Added analyzer rule `MAAC0010` for a `System.Threading.Timer` created inside an ambient context scope, which keeps the scope's value on every later tick.
 * Added XML documentation to the generated public interfaces and registration methods.
 * Documented deferred execution, Entity Framework Core usage, endpoint filter limitations, and integration testing.
 
@@ -37,6 +38,7 @@ All notable changes to this project are documented in this file.
 * Analyzer flow-suppression detection is now based on symbols and also recognizes `using` declarations, `using` statements that declare a variable, and the context's `ExecuteWithout*` method.
 * The source generator caches its output, so it no longer regenerates sources on every edit.
 * The symbol package now includes symbols for `AmbientContext.Abstractions`.
+* The GitHub and Forgejo workflows now run the same `eng/ci.sh` script, and the assembly, file, and package-validation baseline versions are derived from `VersionPrefix`.
 
 ### Fixed
 

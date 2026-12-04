@@ -75,27 +75,25 @@ jobs:
       - name: Restore
         run: |
           echo "::group::Restore"
-          dotnet restore AmbientContext.slnx
+          sh eng/ci.sh restore
           echo "::endgroup::"
 
       - name: Build
         run: |
           echo "::group::Build"
-          dotnet build AmbientContext.slnx --configuration Release --no-restore -p:Version="$PACKAGE_VERSION" -p:InformationalVersion="$PACKAGE_VERSION"
+          sh eng/ci.sh build -p:Version="$PACKAGE_VERSION" -p:InformationalVersion="$PACKAGE_VERSION"
           echo "::endgroup::"
 
       - name: Test with coverage
         run: |
           echo "::group::Test with coverage"
-          mkdir -p artifacts/test-results
-          dotnet test AmbientContext.slnx --configuration Release --no-build --max-parallel-test-modules 2 --coverage --coverage-output artifacts/test-results/coverage.cobertura.xml --coverage-output-format cobertura
+          sh eng/ci.sh test
           echo "::endgroup::"
 
       - name: Pack
         run: |
           echo "::group::Pack"
-          dotnet pack src/AmbientContext.Core/AmbientContext.Core.csproj --configuration Release --no-build --output artifacts/package/release -p:Version="$PACKAGE_VERSION"
-          dotnet pack src/AmbientContext.Analyzers/AmbientContext.Analyzers.csproj --configuration Release --no-build --output artifacts/package/release -p:Version="$PACKAGE_VERSION"
+          sh eng/ci.sh pack artifacts/package/release -p:Version="$PACKAGE_VERSION"
           echo "::endgroup::"
 
       - name: Validate package artifacts

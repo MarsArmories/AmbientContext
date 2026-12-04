@@ -46,34 +46,32 @@ jobs:
         id: restore
         run: |
           echo "::group::Restore"
-          dotnet restore AmbientContext.slnx
+          sh eng/ci.sh restore
           echo "::endgroup::"
 
       - name: Verify formatting
         id: format
-        run: dotnet format AmbientContext.slnx --verify-no-changes --no-restore
+        run: sh eng/ci.sh format
 
       - name: Build
         id: build
         run: |
           echo "::group::Build"
-          dotnet build AmbientContext.slnx --configuration Release --no-restore -p:VersionSuffix="${{ steps.prerelease.outputs.suffix }}"
+          sh eng/ci.sh build -p:VersionSuffix="${{ steps.prerelease.outputs.suffix }}"
           echo "::endgroup::"
 
       - name: Test with coverage
         id: test
         run: |
           echo "::group::Test with coverage"
-          mkdir -p artifacts/test-results
-          dotnet test AmbientContext.slnx --configuration Release --no-build --max-parallel-test-modules 2 --coverage --coverage-output artifacts/test-results/coverage.cobertura.xml --coverage-output-format cobertura
+          sh eng/ci.sh test
           echo "::endgroup::"
 
       - name: Pack pull request prerelease artifacts
         if: github.event_name == 'pull_request'
         run: |
           echo "::group::Pack pull request prerelease artifacts"
-          dotnet pack src/AmbientContext.Core/AmbientContext.Core.csproj --configuration Release --no-build --output artifacts/package/prerelease --version-suffix "${{ steps.prerelease.outputs.suffix }}"
-          dotnet pack src/AmbientContext.Analyzers/AmbientContext.Analyzers.csproj --configuration Release --no-build --output artifacts/package/prerelease --version-suffix "${{ steps.prerelease.outputs.suffix }}"
+          sh eng/ci.sh pack artifacts/package/prerelease --version-suffix "${{ steps.prerelease.outputs.suffix }}"
           echo "::endgroup::"
 
       - name: Upload pull request prerelease artifacts

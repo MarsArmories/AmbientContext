@@ -1,6 +1,9 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace AmbientContext.Analyzers;
@@ -73,15 +76,45 @@ internal sealed class CallGraph
         new(SymbolEqualityComparer.Default);
 
     private readonly ConcurrentBag<ScopeCall> _scopeCalls = new();
+    private readonly ConcurrentDictionary<string, bool> _memberNames = new();
+    private readonly ConditionalWeakTable<SyntaxTree, HashSet<string>> _localFunctionNames = new();
+    private readonly Compilation _compilation;
     private readonly int _depthLimit;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CallGraph"/> class.
     /// </summary>
+    /// <param name="compilation">The compilation being analyzed.</param>
     /// <param name="depthLimit">How many calls deep a method called from a scope is followed.</param>
-    public CallGraph(int depthLimit)
+    public CallGraph(Compilation compilation, int depthLimit)
     {
+        _compilation = compilation;
         _depthLimit = depthLimit;
+    }
+
+    /// <summary>
+    /// Determines, without binding, whether a call to something named <paramref name="name"/> at
+    /// <paramref name="callSite"/> could target a method declared in this compilation.
+    /// </summary>
+    /// <returns>
+    /// <see langword="false"/> only when no source method or local function has that name, so the call can be
+    /// skipped; <see langword="true"/> means it has to be bound to find out.
+    /// </returns>
+    public bool MayBeDeclaredInSource(string name, SyntaxNode callSite)
+    {
+        // The compilation answers name queries from its declaration table without binding anything.
+        if (_memberNames.GetOrAdd(name, _compilation.ContainsSymbolsWithName(name, SymbolFilter.Member)))
+        {
+            return true;
+        }
+
+        // Local functions are not in the declaration table, so their names are collected once per file.
+        return _localFunctionNames
+            .GetValue(callSite.SyntaxTree, static tree => new HashSet<string>(
+                tree.GetRoot().DescendantNodes()
+                    .OfType<LocalFunctionStatementSyntax>()
+                    .Select(static function => function.Identifier.ValueText)))
+            .Contains(name);
     }
 
     /// <summary>

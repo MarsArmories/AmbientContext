@@ -66,6 +66,14 @@ internal static class AmbientContextAnalyzerDiagnosticDescriptors
         DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor TimerCreated = new(
+        "MAAC0010",
+        "Timer created inside ambient context scope",
+        "The timer captures the ambient value when it is created and every later tick keeps it, long after the scope ends; create it outside the scope, or within the context's ExecuteWithout method, ExecutionContext.SuppressFlow, or AmbientContextFlow.SuppressFor",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
     // Reported once every method in the compilation has been analyzed, which the CompilationEnd tag declares.
     public static readonly DiagnosticDescriptor DetachedWorkInCalledMethod = new(
         "MAAC0009",

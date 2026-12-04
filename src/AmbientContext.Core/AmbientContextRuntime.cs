@@ -8,17 +8,24 @@ namespace AmbientContext.Core;
 /// </summary>
 /// <typeparam name="TContext">The marker type that isolates this ambient context.</typeparam>
 /// <typeparam name="TValue">The non-null value type carried by this ambient context.</typeparam>
+/// <remarks>
+/// Every instance created for the same <typeparamref name="TContext"/> and <typeparamref name="TValue"/> shares one
+/// ambient value per asynchronous flow. Instances are safe to use concurrently.
+/// </remarks>
 public sealed class AmbientContextRuntime<TContext, TValue>
     where TContext : notnull
     where TValue : notnull
 {
-    private readonly AsyncLocal<Frame?> _current = new();
+    // Static so every runtime instance for the same marker type shares one value, even across service providers.
+    // AsyncLocal already isolates concurrent flows; generated marker types isolate contexts that share a value type.
+    private static readonly AsyncLocal<Frame?> s_current = new();
     private readonly string _contextName;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AmbientContextRuntime{TContext, TValue}"/> class.
     /// </summary>
     /// <param name="contextName">The context name used in diagnostics and exception messages.</param>
+    /// <exception cref="ArgumentException"><paramref name="contextName"/> is empty or white space.</exception>
     public AmbientContextRuntime(string contextName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(contextName);
@@ -28,7 +35,7 @@ public sealed class AmbientContextRuntime<TContext, TValue>
     /// <summary>
     /// Gets a value indicating whether a current ambient value exists.
     /// </summary>
-    public bool HasCurrent => _current.Value is not null;
+    public bool HasCurrent => s_current.Value is not null;
 
     /// <summary>
     /// Gets the current ambient value.
@@ -38,7 +45,7 @@ public sealed class AmbientContextRuntime<TContext, TValue>
     {
         get
         {
-            if (_current.Value is not { } frame)
+            if (s_current.Value is not { } frame)
             {
                 throw new AmbientContextMissingException(_contextName, typeof(TValue));
             }
@@ -50,7 +57,12 @@ public sealed class AmbientContextRuntime<TContext, TValue>
     /// <summary>
     /// Gets the current ambient value, or <see langword="default"/> when no value is available.
     /// </summary>
-    public TValue? CurrentOrDefault => _current.Value is { } frame ? frame.Value : default;
+    /// <remarks>
+    /// When <typeparamref name="TValue"/> is a value type, a missing value is returned as
+    /// <c>default(TValue)</c>, such as <see cref="Guid.Empty"/>, and cannot be told apart from a scope that carries
+    /// that value. Use <see cref="TryGetCurrent"/> or <see cref="HasCurrent"/> for value types.
+    /// </remarks>
+    public TValue? CurrentOrDefault => s_current.Value is { } frame ? frame.Value : default;
 
     /// <summary>
     /// Attempts to get the current ambient value.
@@ -59,7 +71,7 @@ public sealed class AmbientContextRuntime<TContext, TValue>
     /// <returns><see langword="true"/> when a value is available; otherwise, <see langword="false"/>.</returns>
     public bool TryGetCurrent([NotNullWhen(true)] out TValue? value)
     {
-        if (_current.Value is { } frame)
+        if (s_current.Value is { } frame)
         {
             value = frame.Value;
             return true;
@@ -72,112 +84,342 @@ public sealed class AmbientContextRuntime<TContext, TValue>
     /// <summary>
     /// Executes a delegate inside an ambient context scope.
     /// </summary>
+    /// <param name="value">The ambient value visible to the delegate.</param>
+    /// <param name="action">The delegate to execute.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextNullValueException"><paramref name="value"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextStackCorruptionException">
+    /// The delegate completed after the ambient value was replaced or cleared underneath the scope.
+    /// </exception>
     public void Execute(TValue value, Action action)
     {
         ArgumentNullException.ThrowIfNull(action);
 
-        using (Push(value))
-        {
-            action();
-        }
+        Run(CreateFrame(value), action);
     }
 
     /// <summary>
     /// Executes a delegate inside an ambient context scope and returns its result.
     /// </summary>
+    /// <typeparam name="TResult">The delegate result type.</typeparam>
+    /// <param name="value">The ambient value visible to the delegate.</param>
+    /// <param name="action">The delegate to execute.</param>
+    /// <returns>The result returned by <paramref name="action"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextNullValueException"><paramref name="value"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextStackCorruptionException">
+    /// The delegate completed after the ambient value was replaced or cleared underneath the scope.
+    /// </exception>
     public TResult Execute<TResult>(TValue value, Func<TResult> action)
     {
         ArgumentNullException.ThrowIfNull(action);
 
-        using (Push(value))
-        {
-            return action();
-        }
+        return Run(CreateFrame(value), action);
     }
 
     /// <summary>
     /// Executes an asynchronous delegate inside an ambient context scope.
     /// </summary>
-    public async Task ExecuteAsync(
+    /// <param name="value">The ambient value visible to the delegate.</param>
+    /// <param name="action">The delegate to execute.</param>
+    /// <param name="cancellationToken">The token passed to <paramref name="action"/>.</param>
+    /// <returns>A task that completes when <paramref name="action"/> completes.</returns>
+    /// <remarks>
+    /// Invalid arguments and suppressed <see cref="ExecutionContext"/> flow are reported by throwing from this
+    /// method, before <paramref name="action"/> runs. Failures of <paramref name="action"/> are reported through the
+    /// returned task.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextNullValueException"><paramref name="value"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextFlowSuppressedException">
+    /// <see cref="ExecutionContext"/> flow is suppressed on the calling thread.
+    /// </exception>
+    public Task ExecuteAsync(
         TValue value,
         Func<CancellationToken, Task> action,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(action);
+        var frame = CreateFrame(value);
+        ThrowIfFlowSuppressed();
 
-        using (Push(value))
-        {
-            await action(cancellationToken).ConfigureAwait(false);
-        }
+        return RunAsync(frame, action, cancellationToken);
     }
 
     /// <summary>
     /// Executes an asynchronous delegate inside an ambient context scope and returns its result.
     /// </summary>
-    public async Task<TResult> ExecuteAsync<TResult>(
+    /// <typeparam name="TResult">The delegate result type.</typeparam>
+    /// <param name="value">The ambient value visible to the delegate.</param>
+    /// <param name="action">The delegate to execute.</param>
+    /// <param name="cancellationToken">The token passed to <paramref name="action"/>.</param>
+    /// <returns>A task that completes with the result of <paramref name="action"/>.</returns>
+    /// <remarks>
+    /// Invalid arguments and suppressed <see cref="ExecutionContext"/> flow are reported by throwing from this
+    /// method, before <paramref name="action"/> runs. Failures of <paramref name="action"/> are reported through the
+    /// returned task.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextNullValueException"><paramref name="value"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextFlowSuppressedException">
+    /// <see cref="ExecutionContext"/> flow is suppressed on the calling thread.
+    /// </exception>
+    public Task<TResult> ExecuteAsync<TResult>(
         TValue value,
         Func<CancellationToken, Task<TResult>> action,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(action);
+        var frame = CreateFrame(value);
+        ThrowIfFlowSuppressed();
 
-        using (Push(value))
-        {
-            return await action(cancellationToken).ConfigureAwait(false);
-        }
+        return RunAsync(frame, action, cancellationToken);
     }
 
-    private PopToken Push(TValue value)
+    /// <summary>
+    /// Executes a delegate with no ambient value for this context, then restores the previous value.
+    /// </summary>
+    /// <param name="action">The delegate to execute.</param>
+    /// <remarks>
+    /// Work scheduled by <paramref name="action"/>, such as <see cref="Task.Run(Action)"/>, does not observe this
+    /// context's value. Other ambient state, including other ambient contexts, continues to flow.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextStackCorruptionException">
+    /// The delegate completed after an ambient value was established underneath the scope.
+    /// </exception>
+    public void ExecuteWithout(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        Run(frame: null, action);
+    }
+
+    /// <summary>
+    /// Executes a delegate with no ambient value for this context, restores the previous value, and returns the
+    /// delegate's result.
+    /// </summary>
+    /// <typeparam name="TResult">The delegate result type.</typeparam>
+    /// <param name="action">The delegate to execute.</param>
+    /// <returns>The result returned by <paramref name="action"/>.</returns>
+    /// <remarks>
+    /// Work scheduled by <paramref name="action"/>, such as <see cref="Task.Run(Action)"/>, does not observe this
+    /// context's value. Other ambient state, including other ambient contexts, continues to flow.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextStackCorruptionException">
+    /// The delegate completed after an ambient value was established underneath the scope.
+    /// </exception>
+    public TResult ExecuteWithout<TResult>(Func<TResult> action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        return Run(frame: null, action);
+    }
+
+    /// <summary>
+    /// Executes an asynchronous delegate with no ambient value for this context.
+    /// </summary>
+    /// <param name="action">The delegate to execute.</param>
+    /// <param name="cancellationToken">The token passed to <paramref name="action"/>.</param>
+    /// <returns>A task that completes when <paramref name="action"/> completes.</returns>
+    /// <remarks>
+    /// Other ambient state, including other ambient contexts, continues to flow. Invalid arguments and suppressed
+    /// <see cref="ExecutionContext"/> flow are reported by throwing from this method, before
+    /// <paramref name="action"/> runs.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextFlowSuppressedException">
+    /// <see cref="ExecutionContext"/> flow is suppressed on the calling thread.
+    /// </exception>
+    public Task ExecuteWithoutAsync(
+        Func<CancellationToken, Task> action,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        ThrowIfFlowSuppressed();
+
+        return RunAsync(frame: null, action, cancellationToken);
+    }
+
+    /// <summary>
+    /// Executes an asynchronous delegate with no ambient value for this context and returns its result.
+    /// </summary>
+    /// <typeparam name="TResult">The delegate result type.</typeparam>
+    /// <param name="action">The delegate to execute.</param>
+    /// <param name="cancellationToken">The token passed to <paramref name="action"/>.</param>
+    /// <returns>A task that completes with the result of <paramref name="action"/>.</returns>
+    /// <remarks>
+    /// Other ambient state, including other ambient contexts, continues to flow. Invalid arguments and suppressed
+    /// <see cref="ExecutionContext"/> flow are reported by throwing from this method, before
+    /// <paramref name="action"/> runs.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextFlowSuppressedException">
+    /// <see cref="ExecutionContext"/> flow is suppressed on the calling thread.
+    /// </exception>
+    public Task<TResult> ExecuteWithoutAsync<TResult>(
+        Func<CancellationToken, Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        ThrowIfFlowSuppressed();
+
+        return RunAsync(frame: null, action, cancellationToken);
+    }
+
+    private static void Run(Frame? frame, Action action)
+    {
+        var scope = Scope.Enter(frame);
+        try
+        {
+            action();
+        }
+        catch
+        {
+            scope.Abandon();
+            throw;
+        }
+
+        scope.Complete();
+    }
+
+    private static TResult Run<TResult>(Frame? frame, Func<TResult> action)
+    {
+        var scope = Scope.Enter(frame);
+        TResult result;
+        try
+        {
+            result = action();
+        }
+        catch
+        {
+            scope.Abandon();
+            throw;
+        }
+
+        scope.Complete();
+        return result;
+    }
+
+    // The scope is entered inside the async method, never in the public wrapper: the runtime undoes AsyncLocal
+    // changes made by an async method when it returns to its caller, which is what keeps the value from leaking
+    // into the code that follows an un-awaited call.
+    private static async Task RunAsync(
+        Frame? frame,
+        Func<CancellationToken, Task> action,
+        CancellationToken cancellationToken)
+    {
+        var scope = Scope.Enter(frame);
+        try
+        {
+            await action(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            scope.Abandon();
+            throw;
+        }
+
+        scope.Complete();
+    }
+
+    private static async Task<TResult> RunAsync<TResult>(
+        Frame? frame,
+        Func<CancellationToken, Task<TResult>> action,
+        CancellationToken cancellationToken)
+    {
+        var scope = Scope.Enter(frame);
+        TResult result;
+        try
+        {
+            result = await action(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            scope.Abandon();
+            throw;
+        }
+
+        scope.Complete();
+        return result;
+    }
+
+    private Frame CreateFrame(TValue value)
     {
         if (value is null)
         {
             throw new AmbientContextNullValueException(_contextName, typeof(TValue));
         }
 
-        var previous = _current.Value;
-        var next = new Frame(value);
-        _current.Value = next;
-
-        return new PopToken(this, next, previous);
+        return new Frame(_contextName, value);
     }
 
-    private void Pop(Frame expected, Frame? previous)
+    private void ThrowIfFlowSuppressed()
     {
-        if (!ReferenceEquals(_current.Value, expected))
+        // With flow suppressed, an await does not capture the ExecutionContext, so the delegate would lose the
+        // value at its first incomplete await and the scope could only report that after the work had run.
+        if (ExecutionContext.IsFlowSuppressed())
         {
-            throw new AmbientContextStackCorruptionException(_contextName, typeof(TValue));
+            throw new AmbientContextFlowSuppressedException(_contextName, typeof(TValue));
         }
-
-        _current.Value = previous;
     }
 
     private sealed class Frame
     {
-        public Frame(TValue value)
+        public Frame(string contextName, TValue value)
         {
+            ContextName = contextName;
             Value = value;
         }
+
+        public string ContextName { get; }
 
         public TValue Value { get; }
     }
 
-    private sealed class PopToken : IDisposable
+    private readonly struct Scope
     {
-        private AmbientContextRuntime<TContext, TValue>? _runtime;
-        private readonly Frame _expected;
+        // Null when the scope clears the value instead of establishing one.
+        private readonly Frame? _entered;
         private readonly Frame? _previous;
 
-        public PopToken(AmbientContextRuntime<TContext, TValue> runtime, Frame expected, Frame? previous)
+        private Scope(Frame? entered, Frame? previous)
         {
-            _runtime = runtime;
-            _expected = expected;
+            _entered = entered;
             _previous = previous;
         }
 
-        public void Dispose()
+        public static Scope Enter(Frame? frame)
         {
-            var runtime = Interlocked.Exchange(ref _runtime, null);
-            runtime?.Pop(_expected, _previous);
+            var previous = s_current.Value;
+            s_current.Value = frame;
+
+            return new Scope(frame, previous);
+        }
+
+        /// <summary>
+        /// Restores the previous value after the delegate completed, then verifies the scope was not corrupted.
+        /// </summary>
+        public void Complete()
+        {
+            var found = s_current.Value;
+            s_current.Value = _previous;
+
+            if (!ReferenceEquals(found, _entered))
+            {
+                // Name the context from whichever frame is available; a clearing scope has none of its own.
+                var contextName = (_entered ?? found ?? _previous)?.ContextName ?? typeof(TContext).Name;
+                throw new AmbientContextStackCorruptionException(contextName, typeof(TValue));
+            }
+        }
+
+        /// <summary>
+        /// Restores the previous value after the delegate threw, without replacing the delegate's exception.
+        /// </summary>
+        public void Abandon()
+        {
+            s_current.Value = _previous;
         }
     }
 }

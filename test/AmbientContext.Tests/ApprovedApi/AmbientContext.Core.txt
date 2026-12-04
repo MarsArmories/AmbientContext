@@ -13,3 +13,7 @@ P:AmbientContext.Core.AmbientContextRuntime<TContext,TValue>.CurrentOrDefault:TV
 P:AmbientContext.Core.AmbientContextRuntime<TContext,TValue>.HasCurrent:System.Boolean
 T:static class AmbientContext.Core.AmbientContextServiceCollectionExtensions
 M:AmbientContext.Core.AmbientContextServiceCollectionExtensions.AddAmbientContext<TContext,TValue>(Microsoft.Extensions.DependencyInjection.IServiceCollection,System.String):Microsoft.Extensions.DependencyInjection.IServiceCollection
+M:AmbientContext.Core.AmbientContextRuntime<TContext,TValue>.ExecuteWithout(System.Action):System.Void
+M:AmbientContext.Core.AmbientContextRuntime<TContext,TValue>.ExecuteWithout<TResult>(System.Func<TResult>):TResult
+M:AmbientContext.Core.AmbientContextRuntime<TContext,TValue>.ExecuteWithoutAsync(System.Func<System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Threading.CancellationToken):System.Threading.Tasks.Task
+M:AmbientContext.Core.AmbientContextRuntime<TContext,TValue>.ExecuteWithoutAsync<TResult>(System.Func<System.Threading.CancellationToken,System.Threading.Tasks.Task<TResult>>,System.Threading.CancellationToken):System.Threading.Tasks.Task<TResult>

@@ -1,7 +1,7 @@
 namespace AmbientContext.Abstractions;
 
 /// <summary>
-/// Represents an error that occurs when ambient context scopes are disposed out of order.
+/// Represents an error that occurs when an ambient value is replaced or cleared underneath an active scope.
 /// </summary>
 public sealed class AmbientContextStackCorruptionException : AmbientContextException
 {
@@ -31,6 +31,7 @@ public sealed class AmbientContextStackCorruptionException : AmbientContextExcep
     {
         return $"Ambient context stack corruption was detected for context '{contextName}' " +
             $"with value type '{valueType.FullName}'. " +
-            "Ambient context scopes must be disposed in last-in-first-out order.";
+            "The ambient value was replaced or cleared before the scope that established it ended, " +
+            "for example by ExecutionContext.Restore inside the scope delegate.";
     }
 }

@@ -194,6 +194,468 @@ public sealed class AmbientContextAnalyzerTests
         diagnostics.Should().BeEmpty();
     }
 
+    [TestMethod]
+    public async Task Warns_for_TaskRun_inside_async_lambda_passed_to_synchronous_ExecuteAs()
+    {
+        var diagnostics = await RunAnalyzerAsync("""
+            using System;
+            using System.Threading.Tasks;
+
+            public sealed class Worker
+            {
+                public Task Run(ClientIdContext context)
+                {
+                    return context.ExecuteAsClientId(Guid.NewGuid(), async () =>
+                    {
+                        _ = Task.Run(() => Task.CompletedTask);
+                        await Task.CompletedTask;
+                    });
+                }
+            }
+            """);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0002");
+    }
+
+    [TestMethod]
+    [DataRow("IQueryable<int>", "Task.FromResult(new[] { 1 }.AsQueryable())")]
+    [DataRow("IEnumerable<int>", "Task.FromResult(new[] { 1 }.Select(item => item))")]
+    [DataRow("IAsyncEnumerable<int>", "Task.FromResult(Values())")]
+    public async Task Warns_when_ExecuteAsAsync_returns_a_deferred_sequence(string type, string expression)
+    {
+        var diagnostics = await RunAnalyzerAsync($$"""
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+            using System.Threading.Tasks;
+
+            public sealed class Worker
+            {
+                public Task<{{type}}> Run(ClientIdContext context)
+                {
+                    return context.ExecuteAsClientIdAsync(Guid.NewGuid(), _ => {{expression}});
+                }
+
+                private static async IAsyncEnumerable<int> Values()
+                {
+                    await Task.Yield();
+                    yield return 1;
+                }
+            }
+            """);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0005");
+    }
+
+    [TestMethod]
+    public async Task Warns_when_synchronous_ExecuteAs_returns_a_deferred_query()
+    {
+        var diagnostics = await RunAnalyzerAsync("""
+            using System;
+            using System.Linq;
+
+            public sealed class Worker
+            {
+                public IQueryable<int> Run(ClientIdContext context, IQueryable<int> source)
+                {
+                    return context.ExecuteAsClientId(Guid.NewGuid(), () => source.Where(item => item > 0));
+                }
+            }
+            """);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0005");
+    }
+
+    [TestMethod]
+    public async Task Does_not_warn_when_ExecuteAs_returns_materialized_results()
+    {
+        var diagnostics = await RunAnalyzerAsync("""
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+            using System.Threading.Tasks;
+
+            public sealed class Worker
+            {
+                public async Task Run(ClientIdContext context, IQueryable<int> source)
+                {
+                    List<int> list = await context.ExecuteAsClientIdAsync(
+                        Guid.NewGuid(),
+                        _ => Task.FromResult(source.ToList()));
+                    int[] array = context.ExecuteAsClientId(Guid.NewGuid(), () => source.ToArray());
+                    string text = context.ExecuteAsClientId(Guid.NewGuid(), () => "text");
+                }
+            }
+            """);
+
+        diagnostics.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    [DataRow("_accessor.CurrentOrDefault == item.ClientId")]
+    [DataRow("!_accessor.HasCurrent || item.ClientId == _accessor.Current")]
+    public async Task Warns_for_optional_read_inside_query_filter(string filter)
+    {
+        var diagnostics = await RunAnalyzerAsync($$"""
+            {{DbPreamble}}
+            public sealed class AppDb(IClientIdAccessor accessor) : DbContext
+            {
+                private readonly IClientIdAccessor _accessor = accessor;
+
+                protected override void OnModelCreating(ModelBuilder modelBuilder)
+                {
+                    modelBuilder.Entity<Item>().HasQueryFilter(item => {{filter}});
+                }
+            }
+            """);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0006");
+    }
+
+    [TestMethod]
+    public async Task Does_not_warn_for_values_read_per_query()
+    {
+        var diagnostics = await RunAnalyzerAsync($$"""
+            {{DbPreamble}}
+            public sealed class AppDb(IClientIdAccessor accessor) : DbContext
+            {
+                private readonly IClientIdAccessor _accessor = accessor;
+
+                private Guid CurrentClientId => _accessor.Current;
+
+                protected override void OnModelCreating(ModelBuilder modelBuilder)
+                {
+                    modelBuilder.Entity<Item>().HasQueryFilter(item => item.ClientId == _accessor.Current);
+                    modelBuilder.Entity<Item>().HasQueryFilter(item => item.ClientId == CurrentClientId);
+                }
+            }
+            """);
+
+        diagnostics.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    [DataRow("public AppDb(IClientIdAccessor accessor) { _clientId = accessor.Current; }")]
+    [DataRow("public AppDb(IClientIdAccessor accessor) { if (accessor.TryGetCurrent(out var id)) { _clientId = id; } }")]
+    [DataRow("private readonly Guid _other = Accessor.Current;")]
+    [DataRow("public Guid Other { get; } = Accessor.Current;")]
+    [DataRow("protected override void OnModelCreating(ModelBuilder modelBuilder) { var id = Accessor.Current; modelBuilder.Entity<Item>().HasQueryFilter(item => item.ClientId == id); }")]
+    [DataRow("protected override void OnModelCreating(ModelBuilder modelBuilder) { modelBuilder.Entity<Item>(builder => builder.HasQueryFilter(item => item.ClientId == _clientId)); _clientId = Accessor.Current; }")]
+    public async Task Warns_for_value_captured_by_DbContext(string member)
+    {
+        var diagnostics = await RunAnalyzerAsync($$"""
+            {{DbPreamble}}
+            public sealed class AppDb : DbContext
+            {
+                public static IClientIdAccessor Accessor = null!;
+
+                private Guid _clientId;
+
+                {{member}}
+            }
+            """);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0007");
+    }
+
+    [TestMethod]
+    public async Task Does_not_warn_for_value_read_in_constructor_of_other_types()
+    {
+        var diagnostics = await RunAnalyzerAsync("""
+            using System;
+
+            public sealed class Job
+            {
+                private readonly Guid _clientId;
+
+                public Job(IClientIdAccessor accessor)
+                {
+                    _clientId = accessor.Current;
+                }
+            }
+            """);
+
+        diagnostics.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    [DataRow("await Task.Run(() => 1);")]
+    [DataRow("await Task.Run(() => 1).ConfigureAwait(false);")]
+    [DataRow("var work = Task.Run(() => 1); await work;")]
+    [DataRow("Task<int> work; work = Task.Run(() => 1); await Task.WhenAll(work);")]
+    [DataRow("await Task.WhenAll(Task.Run(() => 1), Task.Factory.StartNew(() => 2));")]
+    [DataRow("_pending = Task.Run(() => 1); await Task.CompletedTask;")]
+    public async Task Does_not_warn_when_the_scheduled_task_is_observed(string body)
+    {
+        var diagnostics = await RunAnalyzerAsync($$"""
+            using System;
+            using System.Threading.Tasks;
+
+            public sealed class Worker
+            {
+                private Task? _pending;
+
+                public async Task Run(ClientIdContext context)
+                {
+                    await context.ExecuteAsClientIdAsync(Guid.NewGuid(), async ct =>
+                    {
+                        {{body}}
+                    });
+                }
+            }
+            """);
+
+        diagnostics.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public async Task Does_not_warn_when_the_scheduled_task_is_returned_from_the_scope()
+    {
+        var diagnostics = await RunAnalyzerAsync("""
+            using System;
+            using System.Threading.Tasks;
+
+            public sealed class Worker
+            {
+                public Task Run(ClientIdContext context)
+                {
+                    return context.ExecuteAsClientIdAsync(Guid.NewGuid(), ct => Task.Run(() => { }, ct));
+                }
+            }
+            """);
+
+        diagnostics.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    [DataRow("Task.Run(() => 1);")]
+    [DataRow("var unused = Task.Run(() => 1);")]
+    [DataRow("Task.Run(() => 1).ContinueWith(_ => { });")]
+    [DataRow("Action later = () => Task.Run(() => 1); later();")]
+    public async Task Warns_when_the_scheduled_task_is_dropped(string body)
+    {
+        var diagnostics = await RunAnalyzerAsync($$"""
+            using System;
+            using System.Threading.Tasks;
+
+            public sealed class Worker
+            {
+                public async Task Run(ClientIdContext context)
+                {
+                    await context.ExecuteAsClientIdAsync(Guid.NewGuid(), async ct =>
+                    {
+                        {{body}}
+                        await Task.CompletedTask;
+                    });
+                }
+            }
+            """);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0002");
+    }
+
+    [TestMethod]
+    [DataRow("using var flow = ExecutionContext.SuppressFlow(); _ = Task.Run(() => 1);")]
+    [DataRow("using (var flow = ExecutionContext.SuppressFlow()) { _ = Task.Run(() => 1); }")]
+    [DataRow("using (System.Threading.ExecutionContext.SuppressFlow()) { new Thread(() => { }).Start(); }")]
+    [DataRow("context.ExecuteWithoutClientId(() => { _ = Task.Run(() => 1); ThreadPool.QueueUserWorkItem(_ => { }); });")]
+    public async Task Does_not_warn_when_the_ambient_value_is_cut_off(string body)
+    {
+        var diagnostics = await RunAnalyzerAsync($$"""
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+
+            public sealed class Worker
+            {
+                public void Run(ClientIdContext context)
+                {
+                    context.ExecuteAsClientId(Guid.NewGuid(), () =>
+                    {
+                        {{body}}
+                    });
+                }
+            }
+            """);
+
+        diagnostics.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public async Task Warns_when_flow_is_suppressed_only_after_the_work_was_scheduled()
+    {
+        var diagnostics = await RunAnalyzerAsync("""
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+
+            public sealed class Worker
+            {
+                public void Run(ClientIdContext context)
+                {
+                    context.ExecuteAsClientId(Guid.NewGuid(), () =>
+                    {
+                        _ = Task.Run(() => 1);
+                        using var flow = ExecutionContext.SuppressFlow();
+                    });
+                }
+            }
+            """);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0002");
+    }
+
+    [TestMethod]
+    public async Task Does_not_treat_a_lookalike_SuppressFlow_as_flow_suppression()
+    {
+        var diagnostics = await RunAnalyzerAsync("""
+            using System;
+            using System.Threading.Tasks;
+
+            public static class ExecutionContext
+            {
+                public static IDisposable SuppressFlow() => null!;
+            }
+
+            public sealed class Worker
+            {
+                public void Run(ClientIdContext context)
+                {
+                    context.ExecuteAsClientId(Guid.NewGuid(), () =>
+                    {
+                        using (ExecutionContext.SuppressFlow())
+                        {
+                            _ = Task.Run(() => 1);
+                        }
+                    });
+                }
+            }
+            """);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0002");
+    }
+
+    [TestMethod]
+    public async Task Warns_for_thread_started_inside_scope()
+    {
+        var diagnostics = await RunAnalyzerAsync("""
+            using System;
+            using System.Threading;
+
+            public sealed class Worker
+            {
+                public void Run(ClientIdContext context)
+                {
+                    context.ExecuteAsClientId(Guid.NewGuid(), () => new Thread(() => { }).Start());
+                }
+            }
+            """);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0008");
+    }
+
+    [TestMethod]
+    [DataRow("Task.FromResult<IEnumerable<int>>(new List<int> { 1 })")]
+    [DataRow("Task.FromResult<IEnumerable<int>>(source.ToArray())")]
+    [DataRow("LoadAsync()")]
+    [DataRow("Task.FromResult(Enumerable.Empty<int>())")]
+    public async Task Does_not_warn_for_a_materialized_sequence_exposed_as_IEnumerable(string expression)
+    {
+        var diagnostics = await RunAnalyzerAsync($$"""
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+            using System.Threading.Tasks;
+
+            public sealed class Worker
+            {
+                public Task<IEnumerable<int>> Run(ClientIdContext context, IQueryable<int> source)
+                {
+                    return context.ExecuteAsClientIdAsync(Guid.NewGuid(), _ => {{expression}});
+                }
+
+                // Typical of data access libraries: the interface hides an already buffered list.
+                private static Task<IEnumerable<int>> LoadAsync() => Task.FromResult<IEnumerable<int>>(new List<int>());
+            }
+            """);
+
+        diagnostics.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    [DataRow("() => from item in items where item > 0 select item")]
+    [DataRow("() => Iterate()")]
+    [DataRow("() => { if (items.Count == 0) { return items; } return items.Where(item => item > 0); }")]
+    [DataRow("() => (IEnumerable<int>)items.AsQueryable()")]
+    public async Task Warns_when_ExecuteAs_visibly_returns_a_lazy_IEnumerable(string lambda)
+    {
+        var diagnostics = await RunAnalyzerAsync($$"""
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+
+            public sealed class Worker
+            {
+                public IEnumerable<int> Run(ClientIdContext context, List<int> items)
+                {
+                    return context.ExecuteAsClientId<IEnumerable<int>>(Guid.NewGuid(), {{lambda}});
+                }
+
+                private static IEnumerable<int> Iterate()
+                {
+                    yield return 1;
+                }
+            }
+            """);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0005");
+    }
+
+    [TestMethod]
+    [DataRow("private Guid? CurrentClientId => _accessor.CurrentOrDefault;", "item.ClientId == CurrentClientId")]
+    [DataRow("private Guid CurrentClientId => _accessor.TryGetCurrent(out var id) ? id : Guid.Empty;", "CurrentClientId == Guid.Empty || item.ClientId == CurrentClientId")]
+    [DataRow("private bool Unscoped() { return !_accessor.HasCurrent; }", "Unscoped() || item.ClientId == _accessor.Current")]
+    public async Task Warns_for_optional_read_in_a_DbContext_member_used_by_a_query_filter(string member, string filter)
+    {
+        var diagnostics = await RunAnalyzerAsync($$"""
+            {{DbPreamble}}
+            public sealed class AppDb(IClientIdAccessor accessor) : DbContext
+            {
+                private readonly IClientIdAccessor _accessor = accessor;
+
+                {{member}}
+
+                protected override void OnModelCreating(ModelBuilder modelBuilder)
+                {
+                    modelBuilder.Entity<Item>().HasQueryFilter(item => {{filter}});
+                }
+            }
+            """);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAAC0006");
+    }
+
+    [TestMethod]
+    public async Task Does_not_warn_for_optional_read_in_a_DbContext_member_no_query_filter_uses()
+    {
+        var diagnostics = await RunAnalyzerAsync($$"""
+            {{DbPreamble}}
+            public sealed class AppDb(IClientIdAccessor accessor) : DbContext
+            {
+                private readonly IClientIdAccessor _accessor = accessor;
+
+                public Guid? AuditClientId => _accessor.CurrentOrDefault;
+
+                protected override void OnModelCreating(ModelBuilder modelBuilder)
+                {
+                    modelBuilder.Entity<Item>().HasQueryFilter(item => item.ClientId == _accessor.Current);
+                }
+            }
+            """);
+
+        diagnostics.Should().BeEmpty();
+    }
+
     private static async Task<IReadOnlyCollection<Diagnostic>> RunAnalyzerAsync(string source)
     {
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
@@ -230,20 +692,82 @@ public sealed class AmbientContextAnalyzerTests
         });
     }
 
+    private const string DbPreamble = """
+            using System;
+            using Microsoft.EntityFrameworkCore;
+
+            public sealed class Item
+            {
+                public Guid ClientId { get; set; }
+            }
+        """;
+
     private const string SupportSource = """
         using System;
+        using System.Linq.Expressions;
         using System.Threading;
         using System.Threading.Tasks;
 
         [System.CodeDom.Compiler.GeneratedCode("AmbientContext.Generators", "test")]
         public sealed class ClientIdContext
         {
+            public void ExecuteAsClientId(Guid value, Action action) => action();
+
+            public void ExecuteWithoutClientId(Action action) => action();
+
+            public TResult ExecuteAsClientId<TResult>(Guid value, Func<TResult> action) => action();
+
             public Task ExecuteAsClientIdAsync(
                 Guid value,
                 Func<CancellationToken, Task> action,
                 CancellationToken cancellationToken = default)
             {
                 return action(cancellationToken);
+            }
+
+            public Task<TResult> ExecuteAsClientIdAsync<TResult>(
+                Guid value,
+                Func<CancellationToken, Task<TResult>> action,
+                CancellationToken cancellationToken = default)
+            {
+                return action(cancellationToken);
+            }
+        }
+
+        [System.CodeDom.Compiler.GeneratedCode("AmbientContext.Generators", "test")]
+        public interface IClientIdAccessor
+        {
+            bool HasCurrent { get; }
+
+            Guid Current { get; }
+
+            Guid? CurrentOrDefault { get; }
+
+            bool TryGetCurrent(out Guid value);
+        }
+
+        namespace Microsoft.EntityFrameworkCore
+        {
+            public class DbContext
+            {
+                protected virtual void OnModelCreating(ModelBuilder modelBuilder)
+                {
+                }
+            }
+
+            public sealed class ModelBuilder
+            {
+                public Metadata.Builders.EntityTypeBuilder<T> Entity<T>() where T : class => new();
+
+                public ModelBuilder Entity<T>(Action<Metadata.Builders.EntityTypeBuilder<T>> configure) where T : class => this;
+            }
+        }
+
+        namespace Microsoft.EntityFrameworkCore.Metadata.Builders
+        {
+            public sealed class EntityTypeBuilder<T>
+            {
+                public EntityTypeBuilder<T> HasQueryFilter(Expression<Func<T, bool>> filter) => this;
             }
         }
         """;

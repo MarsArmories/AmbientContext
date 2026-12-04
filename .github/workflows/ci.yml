@@ -27,6 +27,8 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
+          # global.json supplies the SDK; the tests also run on net10.0, which needs its own runtime.
+          dotnet-version: 10.0.x
 
       - name: Define pull request prerelease version
         if: github.event_name == 'pull_request'
@@ -41,18 +43,25 @@ jobs:
           echo "Packing prerelease version suffix: $suffix"
 
       - name: Restore
+        id: restore
         run: |
           echo "::group::Restore"
           dotnet restore AmbientContext.slnx
           echo "::endgroup::"
 
+      - name: Verify formatting
+        id: format
+        run: dotnet format AmbientContext.slnx --verify-no-changes --no-restore
+
       - name: Build
+        id: build
         run: |
           echo "::group::Build"
           dotnet build AmbientContext.slnx --configuration Release --no-restore -p:VersionSuffix="${{ steps.prerelease.outputs.suffix }}"
           echo "::endgroup::"
 
       - name: Test with coverage
+        id: test
         run: |
           echo "::group::Test with coverage"
           mkdir -p artifacts/test-results
@@ -91,9 +100,10 @@ jobs:
             echo
             echo "| Check | Result |"
             echo "| --- | --- |"
-            echo "| Restore | complete |"
-            echo "| Build | complete |"
-            echo "| Tests | complete |"
+            echo "| Restore | ${{ steps.restore.outcome }} |"
+            echo "| Formatting | ${{ steps.format.outcome }} |"
+            echo "| Build | ${{ steps.build.outcome }} |"
+            echo "| Tests | ${{ steps.test.outcome }} |"
             echo "| Coverage | Cobertura files uploaded as artifact \`coverage\` |"
             if [ "${{ github.event_name }}" = "pull_request" ]; then
               echo "| PR packages | prerelease artifacts uploaded without registry publication |"

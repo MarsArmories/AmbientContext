@@ -64,6 +64,8 @@ public async ValueTask<object?> InvokeAsync(
 
 The generated AmbientContext API remains Task-based. When a framework callback returns `ValueTask<T>`, adapt that framework result with `AsTask()` at the boundary.
 
+An endpoint filter only wraps the handler call. The framework writes the response after the filter returns, so anything the handler returns lazily is enumerated outside the ambient scope. Returning an Entity Framework Core query, `IAsyncEnumerable<T>`, or a LINQ projection from an endpoint behind this filter runs that query without the ambient value. Prefer middleware, which wraps response writing too, when a value must apply to the whole request. When an endpoint filter is the right fit, have the handler materialize its results, for example with `ToListAsync`, before returning them.
+
 ## GraphQL
 
 GraphQL request or resolver middleware follows the same pattern:
@@ -110,6 +112,72 @@ await Task.WhenAll(messages.Select(message =>
 
 Each `ProcessMessageAsync` call should establish its own ambient context. See `samples/AmbientContext.Messaging.Sample`.
 
+## Entity Framework Core
+
+### Query Filters
+
+Read the ambient value through a member of the `DbContext` inside the filter expression:
+
+```csharp
+public sealed class AppDbContext(
+    DbContextOptions<AppDbContext> options,
+    ITenantIdAccessor tenantIdAccessor) : DbContext(options)
+{
+    private string CurrentTenantId => tenantIdAccessor.Current;
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Order>().HasQueryFilter(order => order.TenantId == CurrentTenantId);
+    }
+}
+```
+
+Entity Framework Core builds the model once per `DbContext` type and caches it. It re-evaluates members of the `DbContext` instance on every query, but anything else in the filter is frozen into the cached model. Reading the value into a local, a static, or a field during construction or `OnModelCreating` makes the first value observed apply to every later query, which exposes one tenant's rows to another.
+
+Injecting the accessor is safe because it is a stateless singleton. Capturing the value it returns is not. Keep the value behind a property or the accessor so that a single `DbContext` follows whichever scope is active when each query runs. This also supports background processes and internal users acting on behalf of different tenants.
+
+Use `Current` in filters. A query that runs without a scope then throws `AmbientContextMissingException` instead of comparing against a missing value.
+
+### DbContext Pooling
+
+Pooled contexts are reused across requests, and their constructors run once per pooled instance. Never store the ambient value in a field of a pooled context.
+
+Pooled contexts can only accept `DbContextOptions` in their constructor, so the accessor cannot be injected. Because the generated accessor is a stateless singleton, holding the accessor itself in a static is safe. Read the value from it through a property, per query:
+
+```csharp
+public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
+{
+    // Assigned once at startup, for example from app.Services.GetRequiredService<ITenantIdAccessor>().
+    public static ITenantIdAccessor TenantIdAccessor { get; set; } = null!;
+
+    private string CurrentTenantId => TenantIdAccessor.Current;
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Order>().HasQueryFilter(order => order.TenantId == CurrentTenantId);
+    }
+}
+```
+
+### Deferred Queries
+
+Queries run when they are enumerated. Materialize results inside the ambient scope, and do not return an `IQueryable<T>`, `IAsyncEnumerable<T>`, or lazy-loading navigation from an `ExecuteAs*` delegate for enumeration later. See [Deferred Execution](../README.md#deferred-execution).
+
+### Work Without an Ambient Scope
+
+Background services, startup seeding, health checks, and administrative jobs run outside request middleware, so tenant query filters throw `AmbientContextMissingException`. Decide which kind of work it is:
+
+* **Work on behalf of a tenant**, such as a scheduled job per tenant or a message consumer, establishes a scope for each unit of work, exactly like a request. See [Message-Driven Systems](#message-driven-systems).
+* **Work across tenants**, such as seeding, reporting, or health checks, opts out at the query with `IgnoreQueryFilters()`. With Entity Framework Core 10 named query filters, ignore only the tenant filter and keep the others.
+
+Do not represent cross-tenant access with a sentinel ambient value such as `"*"` or `Guid.Empty` that the filter treats as unfiltered. A sentinel turns a missing or mistyped scope into access to every tenant's data, and makes that access invisible at the call site.
+
+## Integration Testing
+
+`WebApplicationFactory<TEntryPoint>.Services` is the application's own service provider, and every provider shares the same ambient values, so a test can resolve generated contexts from either the application or its own container.
+
+`TestServer` does not flow the test's `ExecutionContext` into requests by default. An ambient scope established around `HttpClient` calls is therefore not visible to the server. Send the value the way production callers do, such as the `X-Client-Id` header read by middleware. Only set `TestServerOptions.PreserveExecutionContext` to `true` when a test intentionally exercises in-process flow.
+
 ## Multiple Ambient Values
 
 Nest generated context methods when an operation needs more than one value:
@@ -127,7 +195,16 @@ Each context restores independently.
 
 ## Fire-And-Forget Work
 
-Work scheduled inside an ambient scope captures the current `ExecutionContext` by default. For detached work that must not inherit ambient values, suppress flow only around the scheduling operation:
+Work scheduled inside an ambient scope captures the current `ExecutionContext` by default. For detached work that must not inherit one ambient value, schedule it inside that context's `ExecuteWithout*` method. Tracing, logging scopes, and other ambient contexts keep flowing:
+
+```csharp
+clientIdContext.ExecuteWithoutClientId(() =>
+{
+    _ = Task.Run(ProcessLaterAsync);
+});
+```
+
+For detached work that must inherit nothing at all, suppress `ExecutionContext` flow around the scheduling operation:
 
 ```csharp
 AmbientContextFlow.SuppressFor(() =>
@@ -136,4 +213,4 @@ AmbientContextFlow.SuppressFor(() =>
 });
 ```
 
-Do not suppress flow across an `await`.
+Do not suppress flow across an `await`, and do not start an `ExecuteAs*Async` scope directly inside the suppressed region. It throws `AmbientContextFlowSuppressedException`, because the value could not survive the first `await`. Establish the scope inside the scheduled work instead.

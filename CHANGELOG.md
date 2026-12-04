@@ -4,6 +4,48 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+* Added generated `ExecuteWithout{Name}` and `ExecuteWithout{Name}Async` methods, and the matching `AmbientContextRuntime<TContext, TValue>.ExecuteWithout` and `ExecuteWithoutAsync` methods. They clear one ambient value for the duration of a delegate, so detached work can be scheduled without that value while tracing, logging scopes, and other ambient contexts keep flowing.
+* Added an aggregate registration overload for `IHostApplicationBuilder`, covering `Host.CreateApplicationBuilder` and `WebApplication.CreateBuilder`.
+* Added `AmbientContextFlowSuppressedException`, thrown when an asynchronous scope is started while `ExecutionContext` flow is suppressed.
+* Added analyzer rule `MAAC0005` for deferred queries and sequences returned from an ambient context scope.
+* Added analyzer rule `MAAC0006` for optional ambient reads inside Entity Framework Core query filters, including reads made through a `DbContext` property or method that the filter calls.
+* Added analyzer rule `MAAC0007` for ambient values captured by a `DbContext` constructor, initializer, or `OnModelCreating`.
+* Added analyzer rule `MAAC0008` for `Thread.Start` inside an ambient context scope.
+* Added XML documentation to the generated public interfaces and registration methods.
+* Documented deferred execution, Entity Framework Core usage, endpoint filter limitations, and integration testing.
+
+### Changed
+
+* **Breaking:** The packages now target .NET 10 and .NET 11. .NET 8 reached end of support and is no longer a target.
+* **Breaking:** The package depends on `Microsoft.Extensions.DependencyInjection.Abstractions` instead of `Microsoft.Extensions.DependencyInjection`. Projects that build a `ServiceProvider` directly and relied on the transitive reference must reference the container package themselves.
+* **Breaking:** Generated `I{Name}Context` interfaces have new `ExecuteWithout{Name}` members, which hand-written implementations must add.
+* **Breaking:** `ExecuteAs*Async` now throws for a `null` value or delegate when it is called, instead of returning a faulted task.
+* **Breaking:** Starting an asynchronous scope while `ExecutionContext` flow is suppressed now throws `AmbientContextFlowSuppressedException` before the delegate runs. Previously the delegate ran, lost the value at its first `await`, and the call then failed with `AmbientContextStackCorruptionException`.
+* **Breaking:** Context names that differ only by case are rejected with `MAACGEN002`. They previously crashed the generator.
+* Each target framework now depends on its matching `Microsoft.Extensions` major version: 10.x for .NET 10, and the copies built into the framework for .NET 11.
+* The source generator and analyzers are built against Roslyn 5.0, so they load in every .NET 10 and later SDK instead of requiring a recent feature band.
+* Ambient values are now shared by every runtime instance for the same context, including instances from different service providers. Concurrent asynchronous flows remain isolated.
+* Fire-and-forget analyzer rules `MAAC0002` through `MAAC0004` now also inspect synchronous `ExecuteAs*` delegates.
+* Analyzer rules `MAAC0002` and `MAAC0004` now report only tasks that are dropped. A task that is awaited, returned, passed on, or stored belongs to the scope and is no longer reported.
+* Analyzer flow-suppression detection is now based on symbols and also recognizes `using` declarations, `using` statements that declare a variable, and the context's `ExecuteWithout*` method.
+* The source generator caches its output, so it no longer regenerates sources on every edit.
+* The symbol package now includes symbols for `AmbientContext.Abstractions`.
+
+### Fixed
+
+* Contexts whose value type is not public no longer fail to compile. Their generated interfaces are `internal`.
+* Generated code no longer fails to compile when the consuming project declares types or namespaces named like framework ones, such as `Task`, `Action`, or `System`.
+* Declaring context names where one is the other prefixed with `I`, such as `Foo` and `IFoo`, now reports `MAACGEN008` instead of generating duplicate types.
+* `MAACGEN008` is no longer reported when a referenced assembly declares the same context name in the same namespace.
+* A namespace with a C# keyword as a segment now reports `MAACGEN006` instead of generating code that does not compile.
+* A file-local value type now reports `MAACGEN004` instead of generating code that does not compile.
+* Generated value-type accessors now return `null` from `CurrentOrDefault` when no value is available, instead of the type's default value such as `Guid.Empty`.
+* An exception thrown by an `ExecuteAs*` delegate is no longer replaced by `AmbientContextStackCorruptionException`, and the previous value is restored before stack corruption is reported.
+* `AmbientContextStackCorruptionException` no longer describes disposing scopes, which the API has not exposed since 2.0.
+* Analyzer rule `MAAC0005` no longer reports a materialized collection returned as `IEnumerable<T>`.
+
 ## [2.0.0] - 2026-06-05
 
 ### Added

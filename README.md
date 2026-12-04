@@ -3,7 +3,7 @@
 [![CI](https://github.com/MarsArmories/AmbientContext/actions/workflows/ci.yml/badge.svg)](https://github.com/MarsArmories/AmbientContext/actions/workflows/ci.yml)
 [![NuGet](https://img.shields.io/nuget/v/MarsArmories.AmbientContext.svg)](https://www.nuget.org/packages/MarsArmories.AmbientContext)
 
-AmbientContext is a .NET 8 and .NET 10 library for strongly typed ambient values over `AsyncLocal<T>`. The runtime owns the scoped state, while the source generator creates named APIs such as `IClientIdContext`, `ITenantIdAccessor`, and optional aggregate registration helpers.
+AmbientContext is a .NET 10 and .NET 11 library for strongly typed ambient values over `AsyncLocal<T>`. The runtime owns the scoped state, while the source generator creates named APIs such as `IClientIdContext`, `ITenantIdAccessor`, and optional aggregate registration helpers.
 
 ## Installation
 
@@ -13,9 +13,9 @@ Install the [MarsArmories.AmbientContext](https://www.nuget.org/packages/MarsArm
 dotnet package add MarsArmories.AmbientContext
 ```
 
-The package includes the source generator.
+The package includes the source generator, which needs the .NET 10 SDK or later. It depends only on the `Microsoft.Extensions` abstractions packages, so a project that builds its own `ServiceProvider` references `Microsoft.Extensions.DependencyInjection` itself.
 
-Install the optional [MarsArmories.AmbientContext.Analyzers](https://www.nuget.org/packages/MarsArmories.AmbientContext.Analyzers) package for diagnostics around fire-and-forget work:
+Install the optional [MarsArmories.AmbientContext.Analyzers](https://www.nuget.org/packages/MarsArmories.AmbientContext.Analyzers) package for diagnostics around detached work, deferred queries, and Entity Framework Core usage:
 
 ```shell
 dotnet package add MarsArmories.AmbientContext.Analyzers
@@ -47,6 +47,17 @@ Generic host applications can register all generated contexts directly on `IHost
 Host.CreateDefaultBuilder(args)
     .AddMyAppAmbientContexts();
 ```
+
+The same method is available on `IHostApplicationBuilder`, which covers `Host.CreateApplicationBuilder` and `WebApplication.CreateBuilder`, and returns the builder as its own type:
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+builder.AddMyAppAmbientContexts();
+```
+
+Context names are compared without regard to case, so `ClientId` and `clientid` cannot both be declared.
+
+The generated `I{Name}Context` and `I{Name}Accessor` interfaces are `public` when the value type is public. When the value type, or any type it is built from, is not public, the interfaces are generated as `internal` so that they can still expose it.
 
 Inject the generated context and accessor interfaces:
 
@@ -81,6 +92,8 @@ Generated context interfaces also provide synchronous `ExecuteAs*` overloads for
 
 `TryGetCurrent` and `CurrentOrDefault` are available for optional reads. Generated value-type accessors expose nullable `CurrentOrDefault`, for example `Guid?`.
 
+The low-level `AmbientContextRuntime<TContext, TValue>.CurrentOrDefault` cannot do that for value types: it returns `default(TValue)`, such as `Guid.Empty`, when no value is available. Use `TryGetCurrent` or `HasCurrent` when consuming the runtime directly with a value type.
+
 ## Null Values
 
 Ambient values are non-null. Passing `null` for a reference-type context throws `AmbientContextNullValueException`.
@@ -89,13 +102,17 @@ Ambient values are non-null. Passing `null` for a reference-type context throws 
 
 Nested scopes restore the previous value when they complete. Different contexts are isolated by generated marker types, so `ClientId` and `CorrelationId` can both use `Guid` without colliding.
 
-Exceptions inside `ExecuteAs*Async` do not leak context state. The previous value is restored through `finally`/`Dispose` behavior.
+Exceptions inside `ExecuteAs*Async` do not leak context state. The previous value is restored whether the delegate completes or throws, and the delegate's exception is never replaced by a scope error.
+
+## Shared Across Service Providers
+
+Each context has one ambient value per asynchronous flow, shared by every service provider in the process. A value established through `IClientIdContext` resolved from one container is visible through `IClientIdAccessor` resolved from another, which keeps integration tests that build their own containers consistent with the application under test. Concurrent flows, such as parallel requests or parallel tests, still observe only their own values.
 
 ## ExecutionContext Flow
 
 AmbientContext uses `AsyncLocal<T>`. `AsyncLocal<T>` values flow with .NET's `ExecutionContext`.
 
-This means work started inside an `ExecuteAs*Async` scope may capture the current ambient value:
+This means work started inside an `ExecuteAs*` scope captures the current ambient value:
 
 ```csharp
 await clientIdContext.ExecuteAsClientIdAsync(clientId, async ct =>
@@ -104,45 +121,27 @@ await clientIdContext.ExecuteAsClientIdAsync(clientId, async ct =>
 }, cancellationToken);
 ```
 
-The queued task may still observe the `ClientId` even after `ExecuteAsClientIdAsync` has completed. This is expected .NET behavior.
+The queued task still observes the `ClientId` after `ExecuteAsClientIdAsync` has completed. This is expected .NET behavior, and it is what you want for work the scope awaits: `await Task.Run(...)` inside a scope reads the ambient value normally.
 
-For fire-and-forget work that must not inherit ambient context, suppress `ExecutionContext` flow:
+### Detaching Work From One Context
+
+For fire-and-forget work that must not inherit a context, schedule it inside the generated `ExecuteWithout*` method:
 
 ```csharp
 await clientIdContext.ExecuteAsClientIdAsync(clientId, async ct =>
 {
-    using (ExecutionContext.SuppressFlow())
+    clientIdContext.ExecuteWithoutClientId(() =>
     {
         _ = Task.Run(ProcessLaterAsync);
-    }
+    });
 }, cancellationToken);
 ```
 
-`ExecutionContext.SuppressFlow` prevents `AsyncLocal<T>`, culture, security context, and other execution-context data from flowing into newly queued asynchronous work.
+`ExecuteWithoutClientId` clears only the `ClientId` value for the duration of the delegate and restores it afterwards. Everything else in the `ExecutionContext` keeps flowing into the detached work: other ambient contexts, `Activity.Current`, logging scopes, and culture. `ExecuteWithout*Async` overloads do the same across awaits.
 
-Only suppress flow around the scheduling operation.
+### Detaching Work From Everything
 
-Correct:
-
-```csharp
-using (ExecutionContext.SuppressFlow())
-{
-    _ = Task.Run(ProcessLaterAsync);
-}
-```
-
-Incorrect:
-
-```csharp
-using (ExecutionContext.SuppressFlow())
-{
-    await SomethingAsync();
-}
-```
-
-Suppressing flow across `await` can cause problems because `AsyncFlowControl` must be restored on the same logical flow where it was created.
-
-Recommended helper:
+`ExecutionContext.SuppressFlow` cuts off the entire `ExecutionContext`, not just ambient contexts. Use it when detached work must start from a clean slate, and expect it to lose its tracing parent and logging scopes as well:
 
 ```csharp
 AmbientContextFlow.SuppressFor(() =>
@@ -151,9 +150,48 @@ AmbientContextFlow.SuppressFor(() =>
 });
 ```
 
+`AmbientContextFlow.SuppressFor` is a helper for `using (ExecutionContext.SuppressFlow()) { ... }`. Only suppress flow around the scheduling call, never across an `await`: `AsyncFlowControl` must be undone on the thread that created it.
+
+An asynchronous scope cannot start while flow is suppressed, because its value could not survive the first `await`. `ExecuteAs*Async` and `ExecuteWithout*Async` throw `AmbientContextFlowSuppressedException` in that case, before running the delegate. Start the scope inside the scheduled work instead:
+
+```csharp
+AmbientContextFlow.SuppressFor(() =>
+{
+    _ = Task.Run(() => clientIdContext.ExecuteAsClientIdAsync(otherClientId, ProcessAsync));
+});
+```
+
+## Deferred Execution
+
+The opposite problem occurs with work that is described inside a scope but executed after it ends. LINQ queries, `IQueryable<T>` (including Entity Framework Core queries), `IAsyncEnumerable<T>`, iterator methods, and lazily evaluated delegates all read ambient values when they run, not when they are created:
+
+```csharp
+// The query runs when the caller enumerates it, after the scope has ended.
+var orders = await clientIdContext.ExecuteAsClientIdAsync(
+    clientId,
+    _ => Task.FromResult(db.Orders.Where(order => order.Total > 100)));
+```
+
+Materialize results inside the scope instead:
+
+```csharp
+var orders = await clientIdContext.ExecuteAsClientIdAsync(
+    clientId,
+    cancellationToken => db.Orders.Where(order => order.Total > 100).ToListAsync(cancellationToken));
+```
+
+Reading `Current` makes this failure loud: enumeration outside a scope throws `AmbientContextMissingException`. `CurrentOrDefault` and `TryGetCurrent` turn the same mistake into silently missing values, so avoid them anywhere the value guards data access.
+
 ## Analyzer Warnings
 
-`AmbientContext.Analyzers` reports obvious fire-and-forget scheduling inside `ExecuteAs*Async` lambdas.
+`AmbientContext.Analyzers` reports:
+
+* Detached work started inside `ExecuteAs*` and `ExecuteAs*Async` lambdas: a `Task.Run` or `Task.Factory.StartNew` whose task is dropped, `ThreadPool.QueueUserWorkItem`, and `Thread.Start`. Tasks that are awaited, returned, or stored are not reported, and neither is work scheduled inside `ExecuteWithout*`, `ExecutionContext.SuppressFlow`, or `AmbientContextFlow.SuppressFor`.
+* Deferred queries and sequences returned from an ambient scope. `IQueryable<T>` and `IAsyncEnumerable<T>` results are always reported. An `IEnumerable<T>` result is reported only when the delegate visibly returns a lazy sequence, such as a LINQ operator, a query expression, or an iterator method, because the same interface also fronts materialized lists.
+* Entity Framework Core query filters that read optional ambient values, directly or through a `DbContext` property or method that the filter calls.
+* Ambient values captured once by a `DbContext` constructor, field initializer, or `OnModelCreating`.
+
+The rules inspect the lambda passed to the scope method. Work started by a method that the lambda calls is not followed.
 
 The current analyzer rule inventory is maintained in:
 
@@ -164,6 +202,19 @@ Generator diagnostics are maintained in the [generator diagnostics inventory](ht
 
 * [Shipped generator diagnostics](https://github.com/MarsArmories/AmbientContext/blob/main/src/AmbientContext.Generators/AnalyzerReleases.Shipped.md)
 * [Unshipped generator diagnostics](https://github.com/MarsArmories/AmbientContext/blob/main/src/AmbientContext.Generators/AnalyzerReleases.Unshipped.md)
+
+## Migrating From 2.x
+
+Version 3.0 targets .NET 10 and .NET 11 and changes a few behaviors:
+
+* .NET 8 is no longer a target. Building requires the .NET 10 SDK or later.
+* The package depends on `Microsoft.Extensions.DependencyInjection.Abstractions` instead of the full container. Add a `Microsoft.Extensions.DependencyInjection` reference if your project relied on getting `ServiceCollection` or `BuildServiceProvider` transitively.
+* Generated `I{Name}Context` interfaces gain `ExecuteWithout{Name}` and `ExecuteWithout{Name}Async` members. Hand-written implementations, such as test fakes, must add them.
+* `ExecuteAs*Async` throws for a `null` value, a `null` delegate, or suppressed `ExecutionContext` flow when it is called, instead of returning a faulted task.
+* Contexts whose value type is not public now generate `internal` interfaces instead of failing to compile.
+* Context names that differ only by case are rejected with `MAACGEN002`.
+* Ambient values are shared by every service provider in the process. See [Shared Across Service Providers](#shared-across-service-providers).
+* Analyzer rules `MAAC0002` and `MAAC0004` no longer report tasks that are awaited, returned, or stored.
 
 ## Migrating From 1.x
 
@@ -190,6 +241,8 @@ See the [integration patterns guide](docs/integration-patterns.md) for:
 * GraphQL request and resolver middleware.
 * GraphQL DataLoader batching considerations.
 * Message envelope and parallel-consumer patterns.
+* Entity Framework Core query filters, DbContext pooling, and work without an ambient scope.
+* Integration testing with `WebApplicationFactory` and `TestServer`.
 * Multiple ambient values and fire-and-forget work.
 
 ## Resources

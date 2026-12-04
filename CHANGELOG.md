@@ -13,6 +13,7 @@ All notable changes to this project are documented in this file.
 * Added analyzer rule `MAAC0006` for optional ambient reads inside Entity Framework Core query filters, including reads made through a `DbContext` property or method that the filter calls.
 * Added analyzer rule `MAAC0007` for ambient values captured by a `DbContext` constructor, initializer, or `OnModelCreating`.
 * Added analyzer rule `MAAC0008` for `Thread.Start` inside an ambient context scope.
+* Added analyzer rule `MAAC0009` for a method called inside an ambient context scope that starts detached work, followed through calls to other methods in the same compilation.
 * Added XML documentation to the generated public interfaces and registration methods.
 * Documented deferred execution, Entity Framework Core usage, endpoint filter limitations, and integration testing.
 
@@ -24,6 +25,7 @@ All notable changes to this project are documented in this file.
 * **Breaking:** `ExecuteAs*Async` now throws for a `null` value or delegate when it is called, instead of returning a faulted task.
 * **Breaking:** Starting an asynchronous scope while `ExecutionContext` flow is suppressed now throws `AmbientContextFlowSuppressedException` before the delegate runs. Previously the delegate ran, lost the value at its first `await`, and the call then failed with `AmbientContextStackCorruptionException`.
 * **Breaking:** Context names that differ only by case are rejected with `MAACGEN002`. They previously crashed the generator.
+* **Breaking:** Removed `AmbientContextRuntime<TContext, TValue>.CurrentOrDefault`. For a value type it returned `default(TValue)`, such as `Guid.Empty`, when no value was available, which could not be told apart from a real value. Use `TryGetCurrent` or `HasCurrent`; generated accessors keep their nullable `CurrentOrDefault`.
 * Each target framework now depends on its matching `Microsoft.Extensions` major version: 10.x for .NET 10, and the copies built into the framework for .NET 11.
 * The source generator and analyzers are built against Roslyn 5.0, so they load in every .NET 10 and later SDK instead of requiring a recent feature band.
 * Ambient values are now shared by every runtime instance for the same context, including instances from different service providers. Concurrent asynchronous flows remain isolated.

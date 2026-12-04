@@ -55,16 +55,6 @@ public sealed class AmbientContextRuntime<TContext, TValue>
     }
 
     /// <summary>
-    /// Gets the current ambient value, or <see langword="default"/> when no value is available.
-    /// </summary>
-    /// <remarks>
-    /// When <typeparamref name="TValue"/> is a value type, a missing value is returned as
-    /// <c>default(TValue)</c>, such as <see cref="Guid.Empty"/>, and cannot be told apart from a scope that carries
-    /// that value. Use <see cref="TryGetCurrent"/> or <see cref="HasCurrent"/> for value types.
-    /// </remarks>
-    public TValue? CurrentOrDefault => s_current.Value is { } frame ? frame.Value : default;
-
-    /// <summary>
     /// Attempts to get the current ambient value.
     /// </summary>
     /// <param name="value">The current ambient value when one is available.</param>

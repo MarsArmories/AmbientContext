@@ -92,7 +92,7 @@ Generated context interfaces also provide synchronous `ExecuteAs*` overloads for
 
 `TryGetCurrent` and `CurrentOrDefault` are available for optional reads. Generated value-type accessors expose nullable `CurrentOrDefault`, for example `Guid?`.
 
-The low-level `AmbientContextRuntime<TContext, TValue>.CurrentOrDefault` cannot do that for value types: it returns `default(TValue)`, such as `Guid.Empty`, when no value is available. Use `TryGetCurrent` or `HasCurrent` when consuming the runtime directly with a value type.
+The low-level `AmbientContextRuntime<TContext, TValue>` offers `TryGetCurrent` and `HasCurrent` only. It has no `CurrentOrDefault`, because for a value type that could only return `default(TValue)`, such as `Guid.Empty`, which is indistinguishable from a real value.
 
 ## Null Values
 
@@ -191,7 +191,7 @@ Reading `Current` makes this failure loud: enumeration outside a scope throws `A
 * Entity Framework Core query filters that read optional ambient values, directly or through a `DbContext` property or method that the filter calls.
 * Ambient values captured once by a `DbContext` constructor, field initializer, or `OnModelCreating`.
 
-The rules inspect the lambda passed to the scope method. Work started by a method that the lambda calls is not followed.
+Detached work is also reported when it is started by a method that the lambda calls. Calls are followed a few levels deep through methods declared in the same project; calls through interfaces, delegates, and other assemblies are not followed. These call-site warnings are produced at the end of compilation, so they appear on build rather than while typing.
 
 The current analyzer rule inventory is maintained in:
 
@@ -211,6 +211,7 @@ Version 3.0 targets .NET 10 and .NET 11 and changes a few behaviors:
 * The package depends on `Microsoft.Extensions.DependencyInjection.Abstractions` instead of the full container. Add a `Microsoft.Extensions.DependencyInjection` reference if your project relied on getting `ServiceCollection` or `BuildServiceProvider` transitively.
 * Generated `I{Name}Context` interfaces gain `ExecuteWithout{Name}` and `ExecuteWithout{Name}Async` members. Hand-written implementations, such as test fakes, must add them.
 * `ExecuteAs*Async` throws for a `null` value, a `null` delegate, or suppressed `ExecutionContext` flow when it is called, instead of returning a faulted task.
+* `AmbientContextRuntime<TContext, TValue>.CurrentOrDefault` is removed. Use `TryGetCurrent` or `HasCurrent`. Generated accessors keep `CurrentOrDefault`.
 * Contexts whose value type is not public now generate `internal` interfaces instead of failing to compile.
 * Context names that differ only by case are rejected with `MAACGEN002`.
 * Ambient values are shared by every service provider in the process. See [Shared Across Service Providers](#shared-across-service-providers).

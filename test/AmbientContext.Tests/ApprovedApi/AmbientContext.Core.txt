@@ -9,7 +9,6 @@ M:AmbientContext.Core.AmbientContextRuntime<TContext,TValue>.ExecuteAsync(TValue
 M:AmbientContext.Core.AmbientContextRuntime<TContext,TValue>.ExecuteAsync<TResult>(TValue,System.Func<System.Threading.CancellationToken,System.Threading.Tasks.Task<TResult>>,System.Threading.CancellationToken):System.Threading.Tasks.Task<TResult>
 M:AmbientContext.Core.AmbientContextRuntime<TContext,TValue>.TryGetCurrent(TValue&):System.Boolean
 P:AmbientContext.Core.AmbientContextRuntime<TContext,TValue>.Current:TValue
-P:AmbientContext.Core.AmbientContextRuntime<TContext,TValue>.CurrentOrDefault:TValue
 P:AmbientContext.Core.AmbientContextRuntime<TContext,TValue>.HasCurrent:System.Boolean
 T:static class AmbientContext.Core.AmbientContextServiceCollectionExtensions
 M:AmbientContext.Core.AmbientContextServiceCollectionExtensions.AddAmbientContext<TContext,TValue>(Microsoft.Extensions.DependencyInjection.IServiceCollection,System.String):Microsoft.Extensions.DependencyInjection.IServiceCollection

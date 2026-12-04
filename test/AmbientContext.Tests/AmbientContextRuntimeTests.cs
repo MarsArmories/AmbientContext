@@ -25,7 +25,6 @@ public sealed class AmbientContextRuntimeTests
         var runtime = CreateRuntime<ClientIdContextMarker, string>("TenantId");
 
         runtime.HasCurrent.Should().BeFalse();
-        runtime.CurrentOrDefault.Should().BeNull();
         runtime.TryGetCurrent(out var value).Should().BeFalse();
         value.Should().BeNull();
     }
@@ -285,9 +284,9 @@ public sealed class AmbientContextRuntimeTests
 
         runtime.Execute("tenant-1", () =>
         {
-            var seenInside = runtime.ExecuteWithout(() => runtime.CurrentOrDefault);
+            var hadValueInside = runtime.ExecuteWithout(() => runtime.HasCurrent);
 
-            seenInside.Should().BeNull();
+            hadValueInside.Should().BeFalse();
             runtime.Current.Should().Be("tenant-1");
         });
     }
@@ -307,12 +306,11 @@ public sealed class AmbientContextRuntimeTests
     }
 
     [TestMethod]
-    public void Value_type_runtime_reports_a_missing_value_through_TryGetCurrent()
+    public void Value_type_runtime_distinguishes_a_missing_value_from_a_default_value()
     {
         var runtime = CreateRuntime<ClientIdContextMarker, Guid>("ClientId");
 
-        // CurrentOrDefault cannot distinguish "missing" from Guid.Empty for a value type; TryGetCurrent can.
-        runtime.CurrentOrDefault.Should().Be(Guid.Empty);
+        // A scope that carries default(T) is still a scope: only the return value tells the two cases apart.
         runtime.TryGetCurrent(out _).Should().BeFalse();
         runtime.Execute(Guid.Empty, () => runtime.TryGetCurrent(out _).Should().BeTrue());
     }

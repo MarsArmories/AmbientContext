@@ -27,6 +27,13 @@ jobs:
           fetch-depth: 0
           ref: ${{ forgejo.event.inputs.release_tag || forgejo.ref_name }}
 
+      - name: Install ICU
+        # The runner image ships without ICU, and the .NET SDK aborts at startup when it cannot find it.
+        run: |
+          if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi
+          $SUDO apt-get update
+          $SUDO apt-get install --yes --no-install-recommends libicu-dev
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
         with:

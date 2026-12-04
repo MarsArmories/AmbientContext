@@ -19,10 +19,9 @@
   <ItemGroup>
     <ProjectReference Include="..\AmbientContext.Abstractions\AmbientContext.Abstractions.csproj" PrivateAssets="all" />
     <ProjectReference Include="..\AmbientContext.Generators\AmbientContext.Generators.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" PrivateAssets="all" />
-    <!-- Only the abstractions are needed: this library registers services but never builds a container, and
-         generated code uses IHostBuilder and IHostApplicationBuilder for the aggregate registration methods. -->
+    <!-- Only the abstractions are needed: this library registers services but never builds a container.
+         Hosting is not referenced at all: generated host builder overloads appear only in projects that have it. -->
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
-    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>

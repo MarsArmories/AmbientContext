@@ -539,14 +539,44 @@ public sealed class AmbientContextGeneratorTests
         result.Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAACGEN001");
     }
 
+    [TestMethod]
+    public void Aggregate_registration_omits_host_overloads_when_hosting_is_not_referenced()
+    {
+        var withoutHosting = GetReferences().Where(reference =>
+            !Path.GetFileName(reference.Display!).StartsWith("Microsoft.Extensions.Hosting", StringComparison.Ordinal));
+
+        var result = RunGenerator(
+            """
+            using AmbientContext.Abstractions;
+            using Microsoft.Extensions.DependencyInjection;
+
+            [assembly: AmbientContextRegistration("AddMyAppAmbientContexts")]
+            [assembly: AmbientContext(typeof(string), "TenantId", Namespace = "MyApp.Contexts")]
+
+            public static class Startup
+            {
+                public static void Configure(IServiceCollection services) => services.AddMyAppAmbientContexts();
+            }
+            """,
+            withoutHosting);
+
+        result.Diagnostics.Should().BeEmpty();
+        result.GeneratedSource.Should().NotContain("Microsoft.Extensions.Hosting");
+    }
+
     private static GeneratorResult RunGenerator(string source, params MetadataReference[] additionalReferences)
+    {
+        return RunGenerator(source, GetReferences().Concat(additionalReferences));
+    }
+
+    private static GeneratorResult RunGenerator(string source, IEnumerable<MetadataReference> references)
     {
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         var sourceTree = CSharpSyntaxTree.ParseText(source, parseOptions);
         var compilation = CSharpCompilation.Create(
             "AmbientContext.GeneratorTest",
             new[] { sourceTree },
-            GetReferences().Concat(additionalReferences),
+            references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         var driver = CSharpGeneratorDriver.Create(
             new[] { new AmbientContextGenerator().AsSourceGenerator() },

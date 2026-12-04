@@ -310,16 +310,26 @@ internal static class AmbientContextSourceWriter
                     }
                 }
             }
+            {{WriteHostRegistration(registration, serviceCollectionExtensions)}}
+            """;
+    }
 
-            namespace Microsoft.Extensions.Hosting
-            {
-                /// <summary>
-                /// Registers every ambient context declared by this assembly on a host builder.
-                /// </summary>
-                {{GeneratedCode}}
-                {{ExcludeFromCodeCoverage}}
-                public static class {{registration.HostBuilderExtensionsName}}
-                {
+    private static string WriteHostRegistration(
+        AmbientContextRegistrationModel registration,
+        string serviceCollectionExtensions)
+    {
+        // The hosting overloads are only emitted for the builder types the consuming project can see, so the
+        // package itself does not have to depend on Microsoft.Extensions.Hosting.Abstractions.
+        if (!registration.HasHostBuilder && !registration.HasHostApplicationBuilder)
+        {
+            return string.Empty;
+        }
+
+        var method = registration.MethodName;
+        var hostBuilderOverload = !registration.HasHostBuilder
+            ? string.Empty
+            : $$"""
+
                     /// <summary>
                     /// Registers every ambient context declared by this assembly.
                     /// </summary>
@@ -332,6 +342,11 @@ internal static class AmbientContextSourceWriter
                         return hostBuilder;
                     }
 
+            """;
+        var hostApplicationBuilderOverload = !registration.HasHostApplicationBuilder
+            ? string.Empty
+            : $$"""
+
                     /// <summary>
                     /// Registers every ambient context declared by this assembly.
                     /// </summary>
@@ -342,7 +357,20 @@ internal static class AmbientContextSourceWriter
 
                         return builder;
                     }
-                }
+
+            """;
+
+        return $$"""
+
+            namespace Microsoft.Extensions.Hosting
+            {
+                /// <summary>
+                /// Registers every ambient context declared by this assembly on a host builder.
+                /// </summary>
+                {{GeneratedCode}}
+                {{ExcludeFromCodeCoverage}}
+                public static class {{registration.HostBuilderExtensionsName}}
+                {{{hostBuilderOverload}}{{hostApplicationBuilderOverload}}    }
             }
 
             """;

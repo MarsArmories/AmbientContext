@@ -303,16 +303,22 @@ public sealed class AmbientContextGenerator : IIncrementalGenerator
             return null;
         }
 
-        var model = new AmbientContextRegistrationModel(methodName!);
+        var model = new AmbientContextRegistrationModel(
+            methodName!,
+            HasHostBuilder: compilation.GetTypeByMetadataName("Microsoft.Extensions.Hosting.IHostBuilder") is not null,
+            HasHostApplicationBuilder:
+                compilation.GetTypeByMetadataName("Microsoft.Extensions.Hosting.IHostApplicationBuilder") is not null);
 
         // Unlike the per-context types, these are checked against referenced assemblies as well: the same
         // extension method in two assemblies makes every call to it ambiguous.
         var collision = new[]
             {
                 $"Microsoft.Extensions.DependencyInjection.{model.ServiceCollectionExtensionsName}",
-                $"Microsoft.Extensions.Hosting.{model.HostBuilderExtensionsName}"
+                model.HasHostBuilder || model.HasHostApplicationBuilder
+                    ? $"Microsoft.Extensions.Hosting.{model.HostBuilderExtensionsName}"
+                    : null
             }
-            .FirstOrDefault(typeName => compilation.GetTypeByMetadataName(typeName) is not null);
+            .FirstOrDefault(typeName => typeName is not null && compilation.GetTypeByMetadataName(typeName) is not null);
 
         if (collision is not null)
         {

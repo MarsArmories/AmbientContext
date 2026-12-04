@@ -31,7 +31,10 @@ internal sealed record AmbientContextModel(
 /// <summary>
 /// The opt-in aggregate registration method for the assembly.
 /// </summary>
-internal sealed record AmbientContextRegistrationModel(string MethodName)
+internal sealed record AmbientContextRegistrationModel(
+    string MethodName,
+    bool HasHostBuilder,
+    bool HasHostApplicationBuilder)
 {
     public string ServiceCollectionExtensionsName => $"{MethodName}ServiceCollectionExtensions";
 

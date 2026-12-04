@@ -13,7 +13,7 @@ Install the [MarsArmories.AmbientContext](https://www.nuget.org/packages/MarsArm
 dotnet package add MarsArmories.AmbientContext
 ```
 
-The package includes the source generator, which needs the .NET 10 SDK or later. It depends only on the `Microsoft.Extensions` abstractions packages, so a project that builds its own `ServiceProvider` references `Microsoft.Extensions.DependencyInjection` itself.
+The package includes the source generator, which needs the .NET 10 SDK or later. Its only dependency is `Microsoft.Extensions.DependencyInjection.Abstractions`, so a project that builds its own `ServiceProvider` references `Microsoft.Extensions.DependencyInjection` itself. The host builder registration methods are generated only in projects that reference `Microsoft.Extensions.Hosting.Abstractions`, which every hosted application already does.
 
 Install the optional [MarsArmories.AmbientContext.Analyzers](https://www.nuget.org/packages/MarsArmories.AmbientContext.Analyzers) package for diagnostics around detached work, deferred queries, and Entity Framework Core usage:
 
@@ -208,7 +208,7 @@ Generator diagnostics are maintained in the [generator diagnostics inventory](ht
 Version 3.0 targets .NET 10 and .NET 11 and changes a few behaviors:
 
 * .NET 8 is no longer a target. Building requires the .NET 10 SDK or later.
-* The package depends on `Microsoft.Extensions.DependencyInjection.Abstractions` instead of the full container. Add a `Microsoft.Extensions.DependencyInjection` reference if your project relied on getting `ServiceCollection` or `BuildServiceProvider` transitively.
+* The package depends on `Microsoft.Extensions.DependencyInjection.Abstractions` instead of the full container. Add a `Microsoft.Extensions.DependencyInjection` reference if your project relied on getting `ServiceCollection` or `BuildServiceProvider` transitively. The package no longer references `Microsoft.Extensions.Hosting.Abstractions` either; the generated host builder methods appear when your project references it.
 * Generated `I{Name}Context` interfaces gain `ExecuteWithout{Name}` and `ExecuteWithout{Name}Async` members. Hand-written implementations, such as test fakes, must add them.
 * `ExecuteAs*Async` throws for a `null` value, a `null` delegate, or suppressed `ExecutionContext` flow when it is called, instead of returning a faulted task.
 * `AmbientContextRuntime<TContext, TValue>.CurrentOrDefault` is removed. Use `TryGetCurrent` or `HasCurrent`. Generated accessors keep `CurrentOrDefault`.

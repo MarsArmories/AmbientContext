@@ -20,13 +20,13 @@ All notable changes to this project are documented in this file.
 ### Changed
 
 * **Breaking:** The packages now target .NET 10 and .NET 11. .NET 8 reached end of support and is no longer a target.
-* **Breaking:** The package depends on `Microsoft.Extensions.DependencyInjection.Abstractions` instead of `Microsoft.Extensions.DependencyInjection`. Projects that build a `ServiceProvider` directly and relied on the transitive reference must reference the container package themselves.
+* **Breaking:** The package depends on `Microsoft.Extensions.DependencyInjection.Abstractions` instead of `Microsoft.Extensions.DependencyInjection`. Projects that build a `ServiceProvider` directly and relied on the transitive reference must reference the container package themselves. The package no longer depends on `Microsoft.Extensions.Hosting.Abstractions`; aggregate registration methods for `IHostBuilder` and `IHostApplicationBuilder` are generated only when the consuming project references it.
 * **Breaking:** Generated `I{Name}Context` interfaces have new `ExecuteWithout{Name}` members, which hand-written implementations must add.
 * **Breaking:** `ExecuteAs*Async` now throws for a `null` value or delegate when it is called, instead of returning a faulted task.
 * **Breaking:** Starting an asynchronous scope while `ExecutionContext` flow is suppressed now throws `AmbientContextFlowSuppressedException` before the delegate runs. Previously the delegate ran, lost the value at its first `await`, and the call then failed with `AmbientContextStackCorruptionException`.
 * **Breaking:** Context names that differ only by case are rejected with `MAACGEN002`. They previously crashed the generator.
 * **Breaking:** Removed `AmbientContextRuntime<TContext, TValue>.CurrentOrDefault`. For a value type it returned `default(TValue)`, such as `Guid.Empty`, when no value was available, which could not be told apart from a real value. Use `TryGetCurrent` or `HasCurrent`; generated accessors keep their nullable `CurrentOrDefault`.
-* Each target framework now depends on its matching `Microsoft.Extensions` major version: 10.x for .NET 10, and the copies built into the framework for .NET 11.
+* Each target framework now depends on its matching `Microsoft.Extensions.DependencyInjection.Abstractions`: 10.x for .NET 10, and the copy built into the framework for .NET 11.
 * The source generator and analyzers are built against Roslyn 5.0, so they load in every .NET 10 and later SDK instead of requiring a recent feature band.
 * Ambient values are now shared by every runtime instance for the same context, including instances from different service providers. Concurrent asynchronous flows remain isolated.
 * Fire-and-forget analyzer rules `MAAC0002` through `MAAC0004` now also inspect synchronous `ExecuteAs*` delegates.

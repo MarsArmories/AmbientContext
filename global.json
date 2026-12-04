@@ -7,7 +7,7 @@
       ".dotnet",
       "$host$"
     ],
-    "errorMessage": "Required .NET SDK not found. Install .NET SDK 11.0.100 or later, or place a compatible SDK under .dotnet."
+    "errorMessage": "Required .NET SDK not found. Install .NET SDK 11.0.100 or later, or place a compatible SDK under .dotnet. Running the tests also needs the .NET 10 runtime."
   },
   "test": {
     "runner": "Microsoft.Testing.Platform"

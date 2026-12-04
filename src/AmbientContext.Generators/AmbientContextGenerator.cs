@@ -27,6 +27,11 @@ public sealed class AmbientContextGenerator : IIncrementalGenerator
         "AmbientContext.Abstractions.AmbientContextRegistrationAttribute";
     private const string DefaultNamespace = "AmbientContext.Generated";
 
+    // Values of AmbientContext.Abstractions.AmbientContextAccessibility.
+    private const int AccessibilityAuto = 0;
+    private const int AccessibilityPublic = 1;
+    private const int AccessibilityInternal = 2;
+
     /// <inheritdoc />
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
@@ -99,6 +104,7 @@ public sealed class AmbientContextGenerator : IIncrementalGenerator
         }
 
         var contexts = RejectCollisions(compilation, declarations, diagnostics);
+        ReportDeclarationsInReferences(compilation, attributeSymbol, declarations, contexts, diagnostics);
         var registration = CollectRegistration(compilation, contexts, diagnostics, cancellationToken);
 
         return new GenerationModel(
@@ -160,12 +166,26 @@ public sealed class AmbientContextGenerator : IIncrementalGenerator
             return null;
         }
 
+        // The enum is read by its underlying value: the generator cannot reference the attribute assembly.
+        var accessibility = GetNamedArgument(attribute, "Accessibility") as int? ?? AccessibilityAuto;
+        var valueTypeIsPublic = IsPublic(valueType);
+
+        if (accessibility == AccessibilityPublic && !valueTypeIsPublic)
+        {
+            Report(
+                AmbientContextDiagnosticDescriptors.PublicContextWithNonPublicValueType,
+                name!,
+                valueType.ToDisplayString());
+            return null;
+        }
+
         return new AmbientContextModel(
             name!,
             targetNamespace,
             valueType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             valueType.IsValueType,
-            IsPublic(valueType));
+            IsPublic: accessibility != AccessibilityInternal && valueTypeIsPublic,
+            IsRegistrationPublic: accessibility != AccessibilityInternal);
 
         void Report(DiagnosticDescriptor descriptor, params string[] arguments)
         {
@@ -243,6 +263,58 @@ public sealed class AmbientContextGenerator : IIncrementalGenerator
         return contexts.ToImmutable();
     }
 
+    /// <summary>
+    /// Warns about a context that a referenced assembly declares under the same name. Each assembly gets its
+    /// own marker type, so the two never share a value, which is rarely what the second declaration intended.
+    /// </summary>
+    private static void ReportDeclarationsInReferences(
+        Compilation compilation,
+        INamedTypeSymbol attributeSymbol,
+        List<Declaration> declarations,
+        ImmutableArray<AmbientContextModel> contexts,
+        ImmutableArray<DiagnosticModel>.Builder diagnostics)
+    {
+        if (contexts.IsEmpty)
+        {
+            return;
+        }
+
+        var abstractionsName = attributeSymbol.ContainingAssembly.Name;
+
+        foreach (var reference in compilation.SourceModule.ReferencedAssemblySymbols)
+        {
+            // Reading assembly attributes decodes metadata, so skip the many assemblies, such as the whole
+            // framework, that cannot carry the attribute because they do not reference its assembly.
+            if (!reference.Modules.Any(module =>
+                module.ReferencedAssemblies.Any(identity => identity.Name == abstractionsName)))
+            {
+                continue;
+            }
+
+            foreach (var attribute in reference.GetAttributes())
+            {
+                if (!SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, attributeSymbol) ||
+                    attribute.ConstructorArguments.Length < 2 ||
+                    attribute.ConstructorArguments[1].Value is not string referencedName)
+                {
+                    continue;
+                }
+
+                foreach (var declaration in declarations)
+                {
+                    if (declaration.Context.Name == referencedName && contexts.Contains(declaration.Context))
+                    {
+                        diagnostics.Add(CreateDiagnostic(
+                            AmbientContextDiagnosticDescriptors.DeclaredByReferencedAssembly,
+                            declaration.Location,
+                            referencedName,
+                            reference.Name));
+                    }
+                }
+            }
+        }
+    }
+
     private static AmbientContextRegistrationModel? CollectRegistration(
         Compilation compilation,
         ImmutableArray<AmbientContextModel> contexts,
@@ -303,8 +375,21 @@ public sealed class AmbientContextGenerator : IIncrementalGenerator
             return null;
         }
 
+        var registrationNamespace = GetNamedArgument(registrationAttribute, "Namespace") as string;
+
+        if (registrationNamespace is not null && !IsValidNamespace(registrationNamespace))
+        {
+            diagnostics.Add(CreateDiagnostic(
+                AmbientContextDiagnosticDescriptors.InvalidRegistrationNamespace,
+                location,
+                registrationNamespace,
+                methodName!));
+            return null;
+        }
+
         var model = new AmbientContextRegistrationModel(
             methodName!,
+            registrationNamespace,
             HasHostBuilder: compilation.GetTypeByMetadataName("Microsoft.Extensions.Hosting.IHostBuilder") is not null,
             HasHostApplicationBuilder:
                 compilation.GetTypeByMetadataName("Microsoft.Extensions.Hosting.IHostApplicationBuilder") is not null);
@@ -313,9 +398,9 @@ public sealed class AmbientContextGenerator : IIncrementalGenerator
         // extension method in two assemblies makes every call to it ambiguous.
         var collision = new[]
             {
-                $"Microsoft.Extensions.DependencyInjection.{model.ServiceCollectionExtensionsName}",
+                $"{model.ServiceCollectionNamespace}.{model.ServiceCollectionExtensionsName}",
                 model.HasHostBuilder || model.HasHostApplicationBuilder
-                    ? $"Microsoft.Extensions.Hosting.{model.HostBuilderExtensionsName}"
+                    ? $"{model.HostingNamespace}.{model.HostBuilderExtensionsName}"
                     : null
             }
             .FirstOrDefault(typeName => typeName is not null && compilation.GetTypeByMetadataName(typeName) is not null);

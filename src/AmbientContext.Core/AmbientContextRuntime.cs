@@ -97,14 +97,20 @@ public sealed class AmbientContextRuntime<TContext, TValue>
     /// <returns>The result returned by <paramref name="action"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="action"/> is <see langword="null"/>.</exception>
     /// <exception cref="AmbientContextNullValueException"><paramref name="value"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextFlowSuppressedException">
+    /// <typeparamref name="TResult"/> is a task type, which means the delegate is asynchronous, and
+    /// <see cref="ExecutionContext"/> flow is suppressed on the calling thread.
+    /// </exception>
     /// <exception cref="AmbientContextStackCorruptionException">
     /// The delegate completed after the ambient value was replaced or cleared underneath the scope.
     /// </exception>
     public TResult Execute<TResult>(TValue value, Func<TResult> action)
     {
         ArgumentNullException.ThrowIfNull(action);
+        var frame = CreateFrame(value);
+        ThrowIfTaskResultWithFlowSuppressed<TResult>();
 
-        return Run(CreateFrame(value), action);
+        return Run(frame, action);
     }
 
     /// <summary>
@@ -197,12 +203,17 @@ public sealed class AmbientContextRuntime<TContext, TValue>
     /// context's value. Other ambient state, including other ambient contexts, continues to flow.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="action"/> is <see langword="null"/>.</exception>
+    /// <exception cref="AmbientContextFlowSuppressedException">
+    /// <typeparamref name="TResult"/> is a task type, which means the delegate is asynchronous, and
+    /// <see cref="ExecutionContext"/> flow is suppressed on the calling thread.
+    /// </exception>
     /// <exception cref="AmbientContextStackCorruptionException">
     /// The delegate completed after an ambient value was established underneath the scope.
     /// </exception>
     public TResult ExecuteWithout<TResult>(Func<TResult> action)
     {
         ArgumentNullException.ThrowIfNull(action);
+        ThrowIfTaskResultWithFlowSuppressed<TResult>();
 
         return Run(frame: null, action);
     }
@@ -353,6 +364,24 @@ public sealed class AmbientContextRuntime<TContext, TValue>
         {
             throw new AmbientContextFlowSuppressedException(_contextName, typeof(TValue));
         }
+    }
+
+    private void ThrowIfTaskResultWithFlowSuppressed<TResult>()
+    {
+        // An async lambda passed to a synchronous overload binds to Func<Task>. Its body keeps the ambient
+        // value across awaits only because each await captures the ExecutionContext, which suppressed flow
+        // prevents, so this is the same failure as starting an asynchronous scope under suppressed flow.
+        if (ExecutionContext.IsFlowSuppressed() && IsTaskType(typeof(TResult)))
+        {
+            throw new AmbientContextFlowSuppressedException(_contextName, typeof(TValue));
+        }
+    }
+
+    private static bool IsTaskType(Type type)
+    {
+        return typeof(Task).IsAssignableFrom(type) ||
+            type == typeof(ValueTask) ||
+            (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ValueTask<>));
     }
 
     private sealed class Frame

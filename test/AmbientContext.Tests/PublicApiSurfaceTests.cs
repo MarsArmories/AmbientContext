@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using AmbientContext.Abstractions;
 using AmbientContext.Core;
@@ -48,6 +49,17 @@ public sealed class PublicApiSurfaceTests
         {
             yield return $"T:{GetTypeKind(type)} {FormatType(type)}";
 
+            if (type.IsEnum)
+            {
+                // The numeric values are part of the contract: they are what compiled consumers carry.
+                foreach (var name in Enum.GetNames(type))
+                {
+                    yield return $"F:{FormatType(type)}.{name}={Convert.ToInt64(Enum.Parse(type, name), CultureInfo.InvariantCulture)}";
+                }
+
+                continue;
+            }
+
             const BindingFlags flags =
                 BindingFlags.Public |
                 BindingFlags.NonPublic |
@@ -91,6 +103,11 @@ public sealed class PublicApiSurfaceTests
 
     private static string GetTypeKind(Type type)
     {
+        if (type.IsEnum)
+        {
+            return "enum";
+        }
+
         if (type.IsInterface)
         {
             return "interface";

@@ -25,3 +25,9 @@ T:sealed class AmbientContext.Abstractions.AmbientContextFlowSuppressedException
 C:AmbientContext.Abstractions.AmbientContextFlowSuppressedException(System.String,System.Type)
 P:AmbientContext.Abstractions.AmbientContextFlowSuppressedException.ContextName:System.String
 P:AmbientContext.Abstractions.AmbientContextFlowSuppressedException.ValueType:System.Type
+T:enum AmbientContext.Abstractions.AmbientContextAccessibility
+F:AmbientContext.Abstractions.AmbientContextAccessibility.Auto=0
+F:AmbientContext.Abstractions.AmbientContextAccessibility.Public=1
+F:AmbientContext.Abstractions.AmbientContextAccessibility.Internal=2
+P:AmbientContext.Abstractions.AmbientContextAttribute.Accessibility:AmbientContext.Abstractions.AmbientContextAccessibility
+P:AmbientContext.Abstractions.AmbientContextRegistrationAttribute.Namespace:System.String

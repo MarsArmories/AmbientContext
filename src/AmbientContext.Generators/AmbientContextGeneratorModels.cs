@@ -26,19 +26,27 @@ internal sealed record AmbientContextModel(
     string Namespace,
     string ValueTypeName,
     bool IsValueType,
-    bool IsPublic);
+    bool IsPublic,
+    bool IsRegistrationPublic);
 
 /// <summary>
 /// The opt-in aggregate registration method for the assembly.
 /// </summary>
 internal sealed record AmbientContextRegistrationModel(
     string MethodName,
+    string? Namespace,
     bool HasHostBuilder,
     bool HasHostApplicationBuilder)
 {
     public string ServiceCollectionExtensionsName => $"{MethodName}ServiceCollectionExtensions";
 
     public string HostBuilderExtensionsName => $"{MethodName}HostBuilderExtensions";
+
+    // By default the extension classes sit beside the types they extend, so the methods are found without an
+    // extra using directive. A declared namespace replaces both.
+    public string ServiceCollectionNamespace => Namespace ?? "Microsoft.Extensions.DependencyInjection";
+
+    public string HostingNamespace => Namespace ?? "Microsoft.Extensions.Hosting";
 }
 
 /// <summary>

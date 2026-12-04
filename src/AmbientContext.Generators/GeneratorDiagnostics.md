@@ -13,3 +13,6 @@ MAACGEN008 | Error | Generated type name collides with a type in the assembly or
 MAACGEN009 | Error | Aggregate registration is declared more than once.
 MAACGEN010 | Error | Invalid aggregate registration method name.
 MAACGEN011 | Error | Aggregate registration method name conflicts with a per-context method.
+MAACGEN012 | Error | Context declared with public accessibility has a value type that is not public.
+MAACGEN013 | Error | Invalid aggregate registration namespace.
+MAACGEN014 | Warning | Context is also declared by a referenced assembly; the two do not share values.

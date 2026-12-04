@@ -263,6 +263,39 @@ public sealed class AmbientContextRuntimeTests
     }
 
     [TestMethod]
+    public void Synchronous_Execute_refuses_an_asynchronous_delegate_while_flow_is_suppressed()
+    {
+        var runtime = CreateRuntime<ClientIdContextMarker, string>("TenantId");
+        var started = false;
+
+        // An async lambda binds to the Func<Task> overload of the synchronous method.
+        Action act = () => _ = AmbientContextFlow.SuppressFor(() => runtime.Execute("tenant-1", async () =>
+        {
+            started = true;
+            await Task.Yield();
+        }));
+        Action withoutValue = () => _ = AmbientContextFlow.SuppressFor(() => runtime.ExecuteWithout(async () =>
+        {
+            started = true;
+            await Task.Yield();
+        }));
+
+        act.Should().Throw<AmbientContextFlowSuppressedException>();
+        withoutValue.Should().Throw<AmbientContextFlowSuppressedException>();
+        started.Should().BeFalse();
+    }
+
+    [TestMethod]
+    public void Synchronous_Execute_still_runs_synchronous_delegates_while_flow_is_suppressed()
+    {
+        var runtime = CreateRuntime<ClientIdContextMarker, string>("TenantId");
+
+        var observed = AmbientContextFlow.SuppressFor(() => runtime.Execute("tenant-1", () => runtime.Current));
+
+        observed.Should().Be("tenant-1");
+    }
+
+    [TestMethod]
     public async Task Scope_started_by_detached_work_keeps_its_value()
     {
         var runtime = CreateRuntime<ClientIdContextMarker, string>("TenantId");

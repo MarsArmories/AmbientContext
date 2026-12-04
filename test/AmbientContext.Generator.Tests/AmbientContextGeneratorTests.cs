@@ -478,6 +478,86 @@ public sealed class AmbientContextGeneratorTests
     }
 
     [TestMethod]
+    public void Public_accessibility_rejects_a_value_type_that_is_not_public()
+    {
+        var result = RunGenerator("""
+            using AmbientContext.Abstractions;
+
+            [assembly: AmbientContext(
+                typeof(MyApp.TenantInfo),
+                "Tenant",
+                Namespace = "MyApp.Contexts",
+                Accessibility = AmbientContextAccessibility.Public)]
+
+            namespace MyApp;
+
+            record TenantInfo(string Id);
+            """);
+
+        // Without the explicit request this would quietly generate internal interfaces.
+        result.Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAACGEN012");
+    }
+
+    [TestMethod]
+    public void Internal_accessibility_generates_nothing_public()
+    {
+        var result = RunGenerator("""
+            using AmbientContext.Abstractions;
+
+            [assembly: AmbientContext(
+                typeof(string),
+                "TenantId",
+                Namespace = "MyApp.Contexts",
+                Accessibility = AmbientContextAccessibility.Internal)]
+            """);
+
+        result.Diagnostics.Should().BeEmpty();
+        result.GeneratedSource.Should().Contain("internal interface ITenantIdAccessor");
+        result.GeneratedSource.Should().Contain("internal static class TenantIdAmbientContextServiceCollectionExtensions");
+        result.GeneratedSource.Should().NotContain("public interface");
+        result.GeneratedSource.Should().NotContain("public static class");
+    }
+
+    [TestMethod]
+    public void Aggregate_registration_can_be_generated_into_a_declared_namespace()
+    {
+        var result = RunGenerator("""
+            using AmbientContext.Abstractions;
+            using Microsoft.Extensions.Hosting;
+            using MyApp.Registration;
+
+            [assembly: AmbientContextRegistration("AddMyAppAmbientContexts", Namespace = "MyApp.Registration")]
+            [assembly: AmbientContext(typeof(string), "TenantId", Namespace = "MyApp.Contexts")]
+
+            public static class Startup
+            {
+                public static void Configure(HostApplicationBuilder builder)
+                {
+                    builder.Services.AddMyAppAmbientContexts();
+                    builder.AddMyAppAmbientContexts();
+                }
+            }
+            """);
+
+        result.Diagnostics.Should().BeEmpty();
+        result.GeneratedSource.Should().Contain("namespace MyApp.Registration");
+        result.GeneratedSource.Should().NotContain("namespace Microsoft.Extensions");
+    }
+
+    [TestMethod]
+    public void Rejects_invalid_registration_namespace()
+    {
+        var result = RunGenerator("""
+            using AmbientContext.Abstractions;
+
+            [assembly: AmbientContextRegistration("AddAll", Namespace = "Not-A.Namespace")]
+            [assembly: AmbientContext(typeof(string), "TenantId")]
+            """);
+
+        result.Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAACGEN013");
+    }
+
+    [TestMethod]
     public void Same_context_in_a_referenced_library_does_not_collide()
     {
         const string Declaration = """
@@ -489,7 +569,8 @@ public sealed class AmbientContextGeneratorTests
 
         var result = RunGenerator(Declaration, library);
 
-        result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        // Not a collision, but worth a warning: the two declarations are separate contexts.
+        result.Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAACGEN014");
         result.GeneratedSource.Should().Contain("interface IClientIdAccessor");
     }
 

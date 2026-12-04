@@ -91,4 +91,28 @@ internal static class AmbientContextDiagnosticDescriptors
         "AmbientContext",
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor PublicContextWithNonPublicValueType = new(
+        "MAACGEN012",
+        "Public ambient context exposes a value type that is not public",
+        "Ambient context '{0}' is declared with public accessibility, but value type '{1}' is not public",
+        "AmbientContext",
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidRegistrationNamespace = new(
+        "MAACGEN013",
+        "Invalid aggregate registration namespace",
+        "Namespace '{0}' for aggregate registration method '{1}' must be a valid C# namespace",
+        "AmbientContext",
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor DeclaredByReferencedAssembly = new(
+        "MAACGEN014",
+        "Ambient context is also declared by a referenced assembly",
+        "Ambient context '{0}' is also declared by referenced assembly '{1}'; the two are separate contexts that do not share values, so use the interfaces from one declaration",
+        "AmbientContext",
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
 }

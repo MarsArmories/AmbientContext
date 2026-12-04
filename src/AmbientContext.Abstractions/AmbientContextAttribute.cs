@@ -37,4 +37,9 @@ public sealed class AmbientContextAttribute : Attribute
     /// Gets the namespace used for generated types, or <see langword="null"/> to use the consumer's root namespace.
     /// </summary>
     public string? Namespace { get; init; }
+
+    /// <summary>
+    /// Gets the accessibility of the generated types. The default follows the accessibility of the value type.
+    /// </summary>
+    public AmbientContextAccessibility Accessibility { get; init; }
 }

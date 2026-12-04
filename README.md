@@ -13,7 +13,7 @@ Install the [MarsArmories.AmbientContext](https://www.nuget.org/packages/MarsArm
 dotnet package add MarsArmories.AmbientContext
 ```
 
-The package includes the source generator, which needs the .NET 10 SDK or later. Its only dependency is `Microsoft.Extensions.DependencyInjection.Abstractions`, so a project that builds its own `ServiceProvider` references `Microsoft.Extensions.DependencyInjection` itself. The host builder registration methods are generated only in projects that reference `Microsoft.Extensions.Hosting.Abstractions`, which every hosted application already does.
+The package includes the source generator, which needs the .NET 10 SDK or later. It depends only on the `Microsoft.Extensions` dependency injection and hosting abstractions, so a project that builds its own `ServiceProvider` references `Microsoft.Extensions.DependencyInjection` itself.
 
 Install the optional [MarsArmories.AmbientContext.Analyzers](https://www.nuget.org/packages/MarsArmories.AmbientContext.Analyzers) package for diagnostics around detached work, deferred queries, and Entity Framework Core usage:
 
@@ -57,7 +57,27 @@ builder.AddMyAppAmbientContexts();
 
 Context names are compared without regard to case, so `ClientId` and `clientid` cannot both be declared.
 
-The generated `I{Name}Context` and `I{Name}Accessor` interfaces are `public` when the value type is public. When the value type, or any type it is built from, is not public, the interfaces are generated as `internal` so that they can still expose it.
+The generated `I{Name}Context` and `I{Name}Accessor` interfaces are `public` when the value type is public. When the value type, or any type it is built from, is not public, the interfaces are generated as `internal` so that they can still expose it. Set `Accessibility` to make the choice explicit:
+
+```csharp
+// A build error (MAACGEN012) if TenantInfo ever stops being public, instead of a silently internal API.
+[assembly: AmbientContext(typeof(TenantInfo), "Tenant", Accessibility = AmbientContextAccessibility.Public)]
+
+// Nothing generated for this context is public, including its Add{Name}Context method.
+[assembly: AmbientContext(typeof(Guid), "RequestId", Accessibility = AmbientContextAccessibility.Internal)]
+```
+
+A library that publishes a context should declare it `Public`.
+
+The aggregate registration classes are generated into `Microsoft.Extensions.DependencyInjection` and `Microsoft.Extensions.Hosting`, so the methods are found without an extra `using`. To keep generated types out of those namespaces, name your own:
+
+```csharp
+[assembly: AmbientContextRegistration("AddMyAppAmbientContexts", Namespace = "MyApp.Registration")]
+```
+
+## Sharing A Context Across Assemblies
+
+A context belongs to the assembly that declares it. Two assemblies that each declare `TenantId` get two separate contexts that never see each other's values, even with the same name and value type. To share one, declare it once, in the assembly that owns it, and have the others reference that assembly and inject its `ITenantIdContext` and `ITenantIdAccessor`. The generator reports `MAACGEN014` when a context is declared again in an assembly that already references one of the same name.
 
 Inject the generated context and accessor interfaces:
 
@@ -152,7 +172,7 @@ AmbientContextFlow.SuppressFor(() =>
 
 `AmbientContextFlow.SuppressFor` is a helper for `using (ExecutionContext.SuppressFlow()) { ... }`. Only suppress flow around the scheduling call, never across an `await`: `AsyncFlowControl` must be undone on the thread that created it.
 
-An asynchronous scope cannot start while flow is suppressed, because its value could not survive the first `await`. `ExecuteAs*Async` and `ExecuteWithout*Async` throw `AmbientContextFlowSuppressedException` in that case, before running the delegate. Start the scope inside the scheduled work instead:
+An asynchronous scope cannot start while flow is suppressed, because its value could not survive the first `await`. `ExecuteAs*Async` and `ExecuteWithout*Async` throw `AmbientContextFlowSuppressedException` in that case, before running the delegate. So do the synchronous `ExecuteAs*` and `ExecuteWithout*` methods when they are given an asynchronous delegate, such as an `async` lambda. Start the scope inside the scheduled work instead:
 
 ```csharp
 AmbientContextFlow.SuppressFor(() =>
@@ -208,11 +228,11 @@ Generator diagnostics are maintained in the [generator diagnostics inventory](ht
 Version 3.0 targets .NET 10 and .NET 11 and changes a few behaviors:
 
 * .NET 8 is no longer a target. Building requires the .NET 10 SDK or later.
-* The package depends on `Microsoft.Extensions.DependencyInjection.Abstractions` instead of the full container. Add a `Microsoft.Extensions.DependencyInjection` reference if your project relied on getting `ServiceCollection` or `BuildServiceProvider` transitively. The package no longer references `Microsoft.Extensions.Hosting.Abstractions` either; the generated host builder methods appear when your project references it.
+* The package depends on `Microsoft.Extensions.DependencyInjection.Abstractions` instead of the full container. Add a `Microsoft.Extensions.DependencyInjection` reference if your project relied on getting `ServiceCollection` or `BuildServiceProvider` transitively.
 * Generated `I{Name}Context` interfaces gain `ExecuteWithout{Name}` and `ExecuteWithout{Name}Async` members. Hand-written implementations, such as test fakes, must add them.
 * `ExecuteAs*Async` throws for a `null` value, a `null` delegate, or suppressed `ExecutionContext` flow when it is called, instead of returning a faulted task.
 * `AmbientContextRuntime<TContext, TValue>.CurrentOrDefault` is removed. Use `TryGetCurrent` or `HasCurrent`. Generated accessors keep `CurrentOrDefault`.
-* Contexts whose value type is not public now generate `internal` interfaces instead of failing to compile.
+* Contexts whose value type is not public now generate `internal` interfaces instead of failing to compile. Declare `Accessibility = AmbientContextAccessibility.Public` on contexts a library publishes, so that this can never happen silently.
 * Context names that differ only by case are rejected with `MAACGEN002`.
 * Ambient values are shared by every service provider in the process. See [Shared Across Service Providers](#shared-across-service-providers).
 * Analyzer rules `MAAC0002` and `MAAC0004` no longer report tasks that are awaited, returned, or stored.

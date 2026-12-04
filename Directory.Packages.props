@@ -3,7 +3,7 @@
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
     <!-- The generator and analyzer only load in compilers at least as new as the Roslyn they were built against
          (CS9057 otherwise). 5.0.0 ships with the first .NET 10 SDK, the oldest toolchain able to target net10.0,
-         so this is a support floor rather than a dependency to keep current. Dependabot and Renovate are told
+         so this is a support floor rather than a dependency to keep current. Renovate is told
          to leave it alone; raise it only when deliberately dropping older SDKs. -->
     <RoslynVersion>5.0.0</RoslynVersion>
     <!-- Each target framework depends on its own Microsoft.Extensions major, so net10.0 consumers are not

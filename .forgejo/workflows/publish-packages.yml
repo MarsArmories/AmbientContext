@@ -27,10 +27,19 @@ jobs:
           fetch-depth: 0
           ref: ${{ forgejo.event.inputs.release_tag || forgejo.ref_name }}
 
+      - name: Install ICU
+        # The runner image ships without ICU, and the .NET SDK aborts at startup when it cannot find it.
+        run: |
+          if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi
+          $SUDO apt-get update
+          $SUDO apt-get install --yes --no-install-recommends libicu-dev
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
+          # global.json supplies the SDK; the tests also run on net10.0, which needs its own runtime.
+          dotnet-version: 10.0.x
 
       - name: Resolve package version from tag
         env:
@@ -60,24 +69,22 @@ jobs:
       - name: Restore
         run: |
           echo "==> Restoring AmbientContext"
-          dotnet restore AmbientContext.slnx
+          sh eng/ci.sh restore
 
       - name: Build
         run: |
           echo "==> Building AmbientContext"
-          dotnet build AmbientContext.slnx --configuration Release --no-restore -p:Version="$PACKAGE_VERSION" -p:InformationalVersion="$PACKAGE_VERSION"
+          sh eng/ci.sh build -p:Version="$PACKAGE_VERSION" -p:InformationalVersion="$PACKAGE_VERSION"
 
       - name: Test with coverage
         run: |
           echo "==> Testing AmbientContext with coverage"
-          mkdir -p artifacts/test-results
-          dotnet test AmbientContext.slnx --configuration Release --no-build --coverage --coverage-output artifacts/test-results/coverage.cobertura.xml --coverage-output-format cobertura
+          sh eng/ci.sh test
 
       - name: Pack
         run: |
           echo "==> Packing AmbientContext"
-          dotnet pack src/AmbientContext.Core/AmbientContext.Core.csproj --configuration Release --no-build --output artifacts/package/release -p:Version="$PACKAGE_VERSION"
-          dotnet pack src/AmbientContext.Analyzers/AmbientContext.Analyzers.csproj --configuration Release --no-build --output artifacts/package/release -p:Version="$PACKAGE_VERSION"
+          sh eng/ci.sh pack artifacts/package/release -p:Version="$PACKAGE_VERSION"
 
       - name: Validate package artifacts
         run: |

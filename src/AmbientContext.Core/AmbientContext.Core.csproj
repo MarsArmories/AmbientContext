@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <AssemblyName>AmbientContext.Core</AssemblyName>
     <PackageId>MarsArmories.AmbientContext</PackageId>
     <Title>AmbientContext</Title>
@@ -8,13 +8,25 @@
     <PackageTags>ambient-context;asynclocal;source-generator;dependency-injection;hosting;dotnet</PackageTags>
     <IsPackable>true</IsPackable>
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion Condition="'$(VersionPrefix)' != '2.0.0'">2.0.0</PackageValidationBaselineVersion>
+    <!-- Every release is checked for breaking changes against the first release of its major version. That
+         first release is where breaking changes are allowed, so it has no baseline. -->
+    <MajorBaselineVersion>$([System.Version]::Parse('$(VersionPrefix)').Major).0.0</MajorBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(VersionPrefix)' != '$(MajorBaselineVersion)'">$(MajorBaselineVersion)</PackageValidationBaselineVersion>
     <ArtifactsConfiguration>$([System.String]::Copy('$(Configuration)').ToLowerInvariant())</ArtifactsConfiguration>
+    <!-- AmbientContext.Abstractions ships inside this package rather than as a package of its own. These hooks
+         run once per target framework during pack, so a new target framework needs no change here. -->
+    <AbstractionsOutputPath>$(ArtifactsPath)\bin\AmbientContext.Abstractions\$(ArtifactsConfiguration)_$(TargetFramework)\</AbstractionsOutputPath>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);IncludeAbstractionsInPackage</TargetsForTfmSpecificContentInPackage>
+    <TargetsForTfmSpecificDebugSymbolsInPackage>$(TargetsForTfmSpecificDebugSymbolsInPackage);IncludeAbstractionsSymbolsInPackage</TargetsForTfmSpecificDebugSymbolsInPackage>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\AmbientContext.Abstractions\AmbientContext.Abstractions.csproj" PrivateAssets="all" />
     <ProjectReference Include="..\AmbientContext.Generators\AmbientContext.Generators.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" PrivateAssets="all" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <!-- Only the abstractions are needed: this library registers services but never builds a container.
+         Hosting abstractions are referenced so that the generated host builder overloads exist for every
+         target framework. .NET 11 ships them in the framework, and without this reference a net10.0 build
+         of a consuming library would silently lack overloads that its net11.0 build has. -->
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="all" />
   </ItemGroup>
@@ -23,9 +35,18 @@
     <None Include="..\..\CHANGELOG.md" Pack="true" PackagePath="\" />
     <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
     <None Include="$(ArtifactsPath)\bin\AmbientContext.Generators\$(ArtifactsConfiguration)\AmbientContext.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/cs/" Visible="false" />
-    <None Include="$(ArtifactsPath)\bin\AmbientContext.Abstractions\$(ArtifactsConfiguration)_net8.0\AmbientContext.Abstractions.dll" Pack="true" PackagePath="lib/net8.0/" Visible="false" />
-    <None Include="$(ArtifactsPath)\bin\AmbientContext.Abstractions\$(ArtifactsConfiguration)_net8.0\AmbientContext.Abstractions.xml" Pack="true" PackagePath="lib/net8.0/" Visible="false" />
-    <None Include="$(ArtifactsPath)\bin\AmbientContext.Abstractions\$(ArtifactsConfiguration)_net10.0\AmbientContext.Abstractions.dll" Pack="true" PackagePath="lib/net10.0/" Visible="false" />
-    <None Include="$(ArtifactsPath)\bin\AmbientContext.Abstractions\$(ArtifactsConfiguration)_net10.0\AmbientContext.Abstractions.xml" Pack="true" PackagePath="lib/net10.0/" Visible="false" />
   </ItemGroup>
+  <Target Name="IncludeAbstractionsInPackage">
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="$(AbstractionsOutputPath)AmbientContext.Abstractions.dll;$(AbstractionsOutputPath)AmbientContext.Abstractions.xml"
+                              PackagePath="lib/$(TargetFramework)" />
+    </ItemGroup>
+  </Target>
+  <Target Name="IncludeAbstractionsSymbolsInPackage">
+    <ItemGroup>
+      <TfmSpecificDebugSymbolsFile Include="$(AbstractionsOutputPath)AmbientContext.Abstractions.pdb"
+                                   TargetPath="/lib/$(TargetFramework)/AmbientContext.Abstractions.pdb"
+                                   TargetFramework="$(TargetFramework)" />
+    </ItemGroup>
+  </Target>
 </Project>

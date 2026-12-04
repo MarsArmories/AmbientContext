@@ -15,7 +15,7 @@ internal static class AmbientContextDiagnosticDescriptors
     public static readonly DiagnosticDescriptor DuplicateName = new(
         "MAACGEN002",
         "Duplicate ambient context name",
-        "Ambient context name '{0}' is declared more than once",
+        "Ambient context name '{0}' is declared more than once; names that differ only by case count as the same name",
         "AmbientContext",
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -63,7 +63,7 @@ internal static class AmbientContextDiagnosticDescriptors
     public static readonly DiagnosticDescriptor GeneratedNameCollision = new(
         "MAACGEN008",
         "Generated ambient context name collision",
-        "AmbientContext cannot generate '{0}' because that type already exists",
+        "AmbientContext cannot generate '{0}' because that type already exists or is generated for another ambient context",
         "AmbientContext",
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -90,5 +90,29 @@ internal static class AmbientContextDiagnosticDescriptors
         "Aggregate registration method name '{0}' conflicts with a generated per-context registration method",
         "AmbientContext",
         DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor PublicContextWithNonPublicValueType = new(
+        "MAACGEN012",
+        "Public ambient context exposes a value type that is not public",
+        "Ambient context '{0}' is declared with public accessibility, but value type '{1}' is not public",
+        "AmbientContext",
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidRegistrationNamespace = new(
+        "MAACGEN013",
+        "Invalid aggregate registration namespace",
+        "Namespace '{0}' for aggregate registration method '{1}' must be a valid C# namespace",
+        "AmbientContext",
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor DeclaredByReferencedAssembly = new(
+        "MAACGEN014",
+        "Ambient context is also declared by a referenced assembly",
+        "Ambient context '{0}' is also declared by referenced assembly '{1}'; the two are separate contexts that do not share values, so use the interfaces from one declaration",
+        "AmbientContext",
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 }

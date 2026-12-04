@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
-using System.Reflection;
 using System.Text;
 using System.Threading;
 using Microsoft.CodeAnalysis;
@@ -18,71 +17,74 @@ namespace AmbientContext.Generators;
 [Generator(LanguageNames.CSharp)]
 public sealed class AmbientContextGenerator : IIncrementalGenerator
 {
+    /// <summary>
+    /// The tracking name of the pipeline step that produces the generation model.
+    /// </summary>
+    internal const string ModelStepName = "AmbientContextModel";
+
     private const string AttributeMetadataName = "AmbientContext.Abstractions.AmbientContextAttribute";
     private const string RegistrationAttributeMetadataName =
         "AmbientContext.Abstractions.AmbientContextRegistrationAttribute";
-    private static readonly string GeneratorVersion =
-        typeof(AmbientContextGenerator).Assembly
-            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
-            .InformationalVersion ?? "unknown";
+    private const string DefaultNamespace = "AmbientContext.Generated";
+
+    // Values of AmbientContext.Abstractions.AmbientContextAccessibility.
+    private const int AccessibilityAuto = 0;
+    private const int AccessibilityPublic = 1;
+    private const int AccessibilityInternal = 2;
 
     /// <inheritdoc />
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        var generationOutput = context.CompilationProvider
-            .Combine(context.AnalyzerConfigOptionsProvider)
-            .Select(static (source, cancellationToken) =>
-                Collect(source.Left, source.Right, cancellationToken));
+        var rootNamespace = context.AnalyzerConfigOptionsProvider
+            .Select(static (options, _) => GetRootNamespace(options));
 
-        context.RegisterSourceOutput(generationOutput, static (sourceProductionContext, output) =>
+        // Validation needs the whole compilation (assembly attributes, existing type names), so this step runs
+        // for every compilation. Its result is compared by value, so the source output below only runs again
+        // when a declaration or a diagnostic actually changes, not on every keystroke.
+        var model = context.CompilationProvider
+            .Combine(rootNamespace)
+            .Select(static (source, cancellationToken) => Collect(source.Left, source.Right, cancellationToken))
+            .WithTrackingName(ModelStepName);
+
+        context.RegisterSourceOutput(model, static (sourceProductionContext, generation) =>
         {
-            foreach (var item in output.Items)
+            foreach (var diagnostic in generation.Diagnostics)
             {
-                if (item.Diagnostic is not null)
-                {
-                    sourceProductionContext.ReportDiagnostic(item.Diagnostic);
-                    continue;
-                }
-
-                sourceProductionContext.AddSource(
-                    $"AmbientContext_{item.Context!.Name}.g.cs",
-                    SourceText.From(GenerateContext(item.Context), Encoding.UTF8));
+                sourceProductionContext.ReportDiagnostic(diagnostic.ToDiagnostic());
             }
 
-            var contexts = output.Items
-                .Where(static item => item.Context is not null)
-                .Select(static item => item.Context!)
-                .OrderBy(static model => model.Namespace, StringComparer.Ordinal)
-                .ThenBy(static model => model.Name, StringComparer.Ordinal)
-                .ToImmutableArray();
+            foreach (var ambientContext in generation.Contexts)
+            {
+                sourceProductionContext.AddSource(
+                    $"AmbientContext_{ambientContext.Name}.g.cs",
+                    SourceText.From(AmbientContextSourceWriter.WriteContext(ambientContext), Encoding.UTF8));
+            }
 
-            if (!contexts.IsDefaultOrEmpty && output.Registration is not null)
+            if (generation.Registration is not null && generation.Contexts.Count > 0)
             {
                 sourceProductionContext.AddSource(
                     "AmbientContext_Registration.g.cs",
                     SourceText.From(
-                        GenerateRegistrationExtensions(contexts, output.Registration),
+                        AmbientContextSourceWriter.WriteRegistration(generation.Contexts, generation.Registration),
                         Encoding.UTF8));
             }
         });
     }
 
-    private static GenerationOutput Collect(
+    private static GenerationModel Collect(
         Compilation compilation,
-        AnalyzerConfigOptionsProvider optionsProvider,
+        string rootNamespace,
         CancellationToken cancellationToken)
     {
         var attributeSymbol = compilation.GetTypeByMetadataName(AttributeMetadataName);
 
         if (attributeSymbol is null)
         {
-            return GenerationOutput.Empty;
+            return GenerationModel.Empty;
         }
 
-        var registrationAttributeSymbol =
-            compilation.GetTypeByMetadataName(RegistrationAttributeMetadataName);
-        var rootNamespace = GetRootNamespace(optionsProvider);
-        var declarations = new List<AmbientContextDeclaration>();
+        var diagnostics = ImmutableArray.CreateBuilder<DiagnosticModel>();
+        var declarations = new List<Declaration>();
 
         foreach (var attribute in compilation.Assembly.GetAttributes())
         {
@@ -93,153 +95,234 @@ public sealed class AmbientContextGenerator : IIncrementalGenerator
                 continue;
             }
 
-            declarations.Add(CreateDeclaration(attribute, rootNamespace, cancellationToken));
-        }
+            var location = LocationModel.From(GetLocation(attribute, cancellationToken));
 
-        var items = ImmutableArray.CreateBuilder<GenerationItem>();
-
-        foreach (var declaration in declarations.Where(static declaration => declaration.Diagnostic is not null))
-        {
-            items.Add(GenerationItem.FromDiagnostic(declaration.Diagnostic!));
-        }
-
-        var validDeclarations = declarations
-            .Where(static declaration => declaration.Context is not null)
-            .ToArray();
-        var duplicateNames = new HashSet<string>(
-            validDeclarations
-                .GroupBy(static declaration => declaration.Context!.Name)
-                .Where(static group => group.Count() > 1)
-                .Select(static group => group.Key),
-            StringComparer.Ordinal);
-
-        foreach (var declaration in validDeclarations)
-        {
-            var model = declaration.Context!;
-
-            if (duplicateNames.Contains(model.Name))
+            if (TryCreateContext(attribute, rootNamespace, location, diagnostics) is { } context)
             {
-                items.Add(GenerationItem.FromDiagnostic(Diagnostic.Create(
-                    AmbientContextDiagnosticDescriptors.DuplicateName,
-                    declaration.Location,
-                    model.Name)));
-                continue;
+                declarations.Add(new Declaration(context, location));
             }
-
-            var collision = GetGeneratedTypeNames(model)
-                .FirstOrDefault(typeName =>
-                    compilation.GetTypeByMetadataName($"{model.Namespace}.{typeName}") is not null);
-
-            if (collision is not null)
-            {
-                items.Add(GenerationItem.FromDiagnostic(Diagnostic.Create(
-                    AmbientContextDiagnosticDescriptors.GeneratedNameCollision,
-                    declaration.Location,
-                    collision)));
-                continue;
-            }
-
-            items.Add(GenerationItem.FromContext(model));
         }
 
-        var contexts = items
-            .Where(static item => item.Context is not null)
-            .Select(static item => item.Context!)
-            .ToImmutableArray();
-        var registration = CollectRegistration(
-            compilation,
-            registrationAttributeSymbol,
-            contexts,
-            items,
-            cancellationToken);
+        var contexts = RejectCollisions(compilation, declarations, diagnostics);
+        ReportDeclarationsInReferences(compilation, attributeSymbol, declarations, contexts, diagnostics);
+        var registration = CollectRegistration(compilation, contexts, diagnostics, cancellationToken);
 
-        return new GenerationOutput(items.ToImmutable(), registration);
+        return new GenerationModel(
+            new EquatableArray<AmbientContextModel>(contexts),
+            registration,
+            new EquatableArray<DiagnosticModel>(diagnostics.ToImmutable()));
     }
 
-    private static AmbientContextDeclaration CreateDeclaration(
+    private static AmbientContextModel? TryCreateContext(
         AttributeData attribute,
         string rootNamespace,
-        CancellationToken cancellationToken)
+        LocationModel? location,
+        ImmutableArray<DiagnosticModel>.Builder diagnostics)
     {
-        var location = GetLocation(attribute, cancellationToken);
         var valueType = attribute.ConstructorArguments.Length > 0
             ? attribute.ConstructorArguments[0].Value as ITypeSymbol
             : null;
         var name = attribute.ConstructorArguments.Length > 1
             ? attribute.ConstructorArguments[1].Value as string
             : null;
-        var declaredNamespace = GetNamedArgument(attribute, "Namespace") as string;
-        var targetNamespace = string.IsNullOrWhiteSpace(declaredNamespace)
-            ? rootNamespace
-            : declaredNamespace!;
+        var targetNamespace = GetNamedArgument(attribute, "Namespace") is string { } declaredNamespace &&
+            !string.IsNullOrWhiteSpace(declaredNamespace)
+                ? declaredNamespace
+                : rootNamespace;
 
         if (!IsComposableIdentifier(name))
         {
-            return AmbientContextDeclaration.Invalid(Diagnostic.Create(
-                AmbientContextDiagnosticDescriptors.InvalidName,
-                location,
-                name ?? string.Empty));
+            Report(AmbientContextDiagnosticDescriptors.InvalidName, name ?? string.Empty);
+            return null;
         }
 
         if (!IsValidNamespace(targetNamespace))
         {
-            return AmbientContextDeclaration.Invalid(Diagnostic.Create(
-                AmbientContextDiagnosticDescriptors.InvalidNamespace,
-                location,
-                targetNamespace,
-                name));
+            Report(AmbientContextDiagnosticDescriptors.InvalidNamespace, targetNamespace, name!);
+            return null;
         }
 
         if (valueType is null || valueType.TypeKind == TypeKind.Error)
         {
-            return AmbientContextDeclaration.Invalid(Diagnostic.Create(
-                AmbientContextDiagnosticDescriptors.UnresolvedValueType,
-                location,
-                name));
+            Report(AmbientContextDiagnosticDescriptors.UnresolvedValueType, name!);
+            return null;
         }
 
         if (IsNullableValueType(valueType))
         {
-            return AmbientContextDeclaration.Invalid(Diagnostic.Create(
-                AmbientContextDiagnosticDescriptors.NullableValueType,
-                location,
-                name,
-                valueType.ToDisplayString()));
+            Report(AmbientContextDiagnosticDescriptors.NullableValueType, name!, valueType.ToDisplayString());
+            return null;
         }
 
         if (ContainsTypeParameter(valueType))
         {
-            return AmbientContextDeclaration.Invalid(Diagnostic.Create(
-                AmbientContextDiagnosticDescriptors.OpenGenericValueType,
-                location,
-                name,
-                valueType.ToDisplayString()));
+            Report(AmbientContextDiagnosticDescriptors.OpenGenericValueType, name!, valueType.ToDisplayString());
+            return null;
         }
 
         if (IsUnsupported(valueType))
         {
-            return AmbientContextDeclaration.Invalid(Diagnostic.Create(
-                AmbientContextDiagnosticDescriptors.UnsupportedValueType,
-                location,
-                name,
-                valueType.ToDisplayString()));
+            Report(AmbientContextDiagnosticDescriptors.UnsupportedValueType, name!, valueType.ToDisplayString());
+            return null;
         }
 
-        return AmbientContextDeclaration.Valid(
+        // The enum is read by its underlying value: the generator cannot reference the attribute assembly.
+        var accessibility = GetNamedArgument(attribute, "Accessibility") as int? ?? AccessibilityAuto;
+        var valueTypeIsPublic = IsPublic(valueType);
+
+        if (accessibility == AccessibilityPublic && !valueTypeIsPublic)
+        {
+            Report(
+                AmbientContextDiagnosticDescriptors.PublicContextWithNonPublicValueType,
+                name!,
+                valueType.ToDisplayString());
+            return null;
+        }
+
+        return new AmbientContextModel(
             name!,
             targetNamespace,
             valueType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             valueType.IsValueType,
-            location);
+            IsPublic: accessibility != AccessibilityInternal && valueTypeIsPublic,
+            IsRegistrationPublic: accessibility != AccessibilityInternal);
+
+        void Report(DiagnosticDescriptor descriptor, params string[] arguments)
+        {
+            diagnostics.Add(CreateDiagnostic(descriptor, location, arguments));
+        }
+    }
+
+    private static ImmutableArray<AmbientContextModel> RejectCollisions(
+        Compilation compilation,
+        List<Declaration> declarations,
+        ImmutableArray<DiagnosticModel>.Builder diagnostics)
+    {
+        // Names that differ only by case are rejected too: each context gets a generated file named after it,
+        // and both the compiler's generated-file names and Windows file systems ignore case.
+        var duplicateNames = new HashSet<string>(
+            declarations
+                .GroupBy(static declaration => declaration.Context.Name, StringComparer.OrdinalIgnoreCase)
+                .Where(static group => group.Count() > 1)
+                .SelectMany(static group => group.Select(static declaration => declaration.Context.Name)),
+            StringComparer.Ordinal);
+
+        var uniquelyNamed = new List<Declaration>();
+
+        foreach (var declaration in declarations)
+        {
+            if (duplicateNames.Contains(declaration.Context.Name))
+            {
+                diagnostics.Add(CreateDiagnostic(
+                    AmbientContextDiagnosticDescriptors.DuplicateName,
+                    declaration.Location,
+                    declaration.Context.Name));
+                continue;
+            }
+
+            uniquelyNamed.Add(declaration);
+        }
+
+        // Two differently named contexts can still produce the same type, for example "Foo" and "IFoo" both
+        // produce IFooAccessor. Count how many contexts want each fully qualified type name.
+        var generatedNameCounts = uniquelyNamed
+            .SelectMany(static declaration => GetGeneratedTypeNames(declaration.Context))
+            .GroupBy(static typeName => typeName, StringComparer.Ordinal)
+            .ToDictionary(static group => group.Key, static group => group.Count(), StringComparer.Ordinal);
+
+        var contexts = ImmutableArray.CreateBuilder<AmbientContextModel>();
+
+        foreach (var declaration in uniquelyNamed)
+        {
+            // Only types declared in this assembly collide with generated code. A type of the same name in a
+            // referenced assembly, such as another library's internal marker, lives in a different assembly
+            // and never conflicts.
+            var collision = GetGeneratedTypeNames(declaration.Context).FirstOrDefault(typeName =>
+                generatedNameCounts[typeName] > 1 ||
+                compilation.Assembly.GetTypeByMetadataName(typeName) is not null);
+
+            if (collision is not null)
+            {
+                diagnostics.Add(CreateDiagnostic(
+                    AmbientContextDiagnosticDescriptors.GeneratedNameCollision,
+                    declaration.Location,
+                    collision));
+                continue;
+            }
+
+            contexts.Add(declaration.Context);
+        }
+
+        // A stable order keeps the aggregate registration file identical between runs.
+        contexts.Sort(static (left, right) =>
+        {
+            var byNamespace = StringComparer.Ordinal.Compare(left.Namespace, right.Namespace);
+            return byNamespace != 0 ? byNamespace : StringComparer.Ordinal.Compare(left.Name, right.Name);
+        });
+
+        return contexts.ToImmutable();
+    }
+
+    /// <summary>
+    /// Warns about a context that a referenced assembly declares under the same name. Each assembly gets its
+    /// own marker type, so the two never share a value, which is rarely what the second declaration intended.
+    /// </summary>
+    private static void ReportDeclarationsInReferences(
+        Compilation compilation,
+        INamedTypeSymbol attributeSymbol,
+        List<Declaration> declarations,
+        ImmutableArray<AmbientContextModel> contexts,
+        ImmutableArray<DiagnosticModel>.Builder diagnostics)
+    {
+        if (contexts.IsEmpty)
+        {
+            return;
+        }
+
+        var abstractionsName = attributeSymbol.ContainingAssembly.Name;
+
+        foreach (var reference in compilation.SourceModule.ReferencedAssemblySymbols)
+        {
+            // Reading assembly attributes decodes metadata, so skip the many assemblies, such as the whole
+            // framework, that cannot carry the attribute because they do not reference its assembly.
+            if (!reference.Modules.Any(module =>
+                module.ReferencedAssemblies.Any(identity => identity.Name == abstractionsName)))
+            {
+                continue;
+            }
+
+            foreach (var attribute in reference.GetAttributes())
+            {
+                if (!SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, attributeSymbol) ||
+                    attribute.ConstructorArguments.Length < 2 ||
+                    attribute.ConstructorArguments[1].Value is not string referencedName)
+                {
+                    continue;
+                }
+
+                foreach (var declaration in declarations)
+                {
+                    if (declaration.Context.Name == referencedName && contexts.Contains(declaration.Context))
+                    {
+                        diagnostics.Add(CreateDiagnostic(
+                            AmbientContextDiagnosticDescriptors.DeclaredByReferencedAssembly,
+                            declaration.Location,
+                            referencedName,
+                            reference.Name));
+                    }
+                }
+            }
+        }
     }
 
     private static AmbientContextRegistrationModel? CollectRegistration(
         Compilation compilation,
-        INamedTypeSymbol? registrationAttributeSymbol,
         ImmutableArray<AmbientContextModel> contexts,
-        ImmutableArray<GenerationItem>.Builder items,
+        ImmutableArray<DiagnosticModel>.Builder diagnostics,
         CancellationToken cancellationToken)
     {
+        var registrationAttributeSymbol = compilation.GetTypeByMetadataName(RegistrationAttributeMetadataName);
+
         if (registrationAttributeSymbol is null)
         {
             return null;
@@ -247,9 +330,7 @@ public sealed class AmbientContextGenerator : IIncrementalGenerator
 
         var attributes = compilation.Assembly.GetAttributes()
             .Where(attribute =>
-                SymbolEqualityComparer.Default.Equals(
-                    attribute.AttributeClass,
-                    registrationAttributeSymbol))
+                SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, registrationAttributeSymbol))
             .ToArray();
 
         if (attributes.Length == 0)
@@ -261,323 +342,100 @@ public sealed class AmbientContextGenerator : IIncrementalGenerator
         {
             foreach (var attribute in attributes)
             {
-                items.Add(GenerationItem.FromDiagnostic(Diagnostic.Create(
+                diagnostics.Add(CreateDiagnostic(
                     AmbientContextDiagnosticDescriptors.DuplicateRegistration,
-                    GetLocation(attribute, cancellationToken))));
+                    LocationModel.From(GetLocation(attribute, cancellationToken))));
             }
 
             return null;
         }
 
         var registrationAttribute = attributes[0];
-        var location = GetLocation(registrationAttribute, cancellationToken);
+        var location = LocationModel.From(GetLocation(registrationAttribute, cancellationToken));
         var methodName = registrationAttribute.ConstructorArguments.Length > 0
             ? registrationAttribute.ConstructorArguments[0].Value as string
             : null;
 
         if (!IsComposableIdentifier(methodName))
         {
-            items.Add(GenerationItem.FromDiagnostic(Diagnostic.Create(
+            diagnostics.Add(CreateDiagnostic(
                 AmbientContextDiagnosticDescriptors.InvalidRegistrationName,
                 location,
-                methodName ?? string.Empty)));
+                methodName ?? string.Empty));
             return null;
         }
 
         if (contexts.Any(context =>
             string.Equals($"Add{context.Name}Context", methodName, StringComparison.Ordinal)))
         {
-            items.Add(GenerationItem.FromDiagnostic(Diagnostic.Create(
+            diagnostics.Add(CreateDiagnostic(
                 AmbientContextDiagnosticDescriptors.RegistrationNameCollision,
                 location,
-                methodName)));
+                methodName!));
             return null;
         }
 
-        var model = new AmbientContextRegistrationModel(methodName!);
-        var serviceTypeName =
-            $"Microsoft.Extensions.DependencyInjection.{model.ServiceCollectionExtensionsName}";
-        var hostTypeName = $"Microsoft.Extensions.Hosting.{model.HostBuilderExtensionsName}";
+        var registrationNamespace = GetNamedArgument(registrationAttribute, "Namespace") as string;
 
-        if (compilation.GetTypeByMetadataName(serviceTypeName) is not null ||
-            compilation.GetTypeByMetadataName(hostTypeName) is not null)
+        if (registrationNamespace is not null && !IsValidNamespace(registrationNamespace))
         {
-            items.Add(GenerationItem.FromDiagnostic(Diagnostic.Create(
+            diagnostics.Add(CreateDiagnostic(
+                AmbientContextDiagnosticDescriptors.InvalidRegistrationNamespace,
+                location,
+                registrationNamespace,
+                methodName!));
+            return null;
+        }
+
+        var model = new AmbientContextRegistrationModel(
+            methodName!,
+            registrationNamespace,
+            HasHostBuilder: compilation.GetTypeByMetadataName("Microsoft.Extensions.Hosting.IHostBuilder") is not null,
+            HasHostApplicationBuilder:
+                compilation.GetTypeByMetadataName("Microsoft.Extensions.Hosting.IHostApplicationBuilder") is not null);
+
+        // Unlike the per-context types, these are checked against referenced assemblies as well: the same
+        // extension method in two assemblies makes every call to it ambiguous.
+        var collision = new[]
+            {
+                $"{model.ServiceCollectionNamespace}.{model.ServiceCollectionExtensionsName}",
+                model.HasHostBuilder || model.HasHostApplicationBuilder
+                    ? $"{model.HostingNamespace}.{model.HostBuilderExtensionsName}"
+                    : null
+            }
+            .FirstOrDefault(typeName => typeName is not null && compilation.GetTypeByMetadataName(typeName) is not null);
+
+        if (collision is not null)
+        {
+            diagnostics.Add(CreateDiagnostic(
                 AmbientContextDiagnosticDescriptors.GeneratedNameCollision,
                 location,
-                compilation.GetTypeByMetadataName(serviceTypeName) is not null
-                    ? serviceTypeName
-                    : hostTypeName)));
+                collision));
             return null;
         }
 
         return model;
     }
 
-    private static string GenerateContext(AmbientContextModel model)
-    {
-        var markerName = $"{model.Name}AmbientContextMarker";
-        var accessorInterfaceName = $"I{model.Name}Accessor";
-        var accessorName = $"{model.Name}Accessor";
-        var contextInterfaceName = $"I{model.Name}Context";
-        var contextName = $"{model.Name}Context";
-        var serviceCollectionExtensionsName = $"{model.Name}AmbientContextServiceCollectionExtensions";
-        var executeMethodName = $"ExecuteAs{model.Name}";
-        var executeAsyncMethodName = $"{executeMethodName}Async";
-        var tryGetAttribute = model.IsValueType ? string.Empty : "[NotNullWhen(true)] ";
-        var tryGetOutType = model.IsValueType ? model.ValueTypeName : $"{model.ValueTypeName}?";
-        var valueCurrentOrDefaultType = $"{model.ValueTypeName}?";
-        var valueType = model.ValueTypeName;
-
-        return $$"""
-            // <auto-generated />
-            #nullable enable
-            #pragma warning disable CS1591
-
-            using System;
-            using System.Diagnostics.CodeAnalysis;
-            using System.Threading;
-            using System.Threading.Tasks;
-            using AmbientContext.Core;
-            using Microsoft.Extensions.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection.Extensions;
-
-            namespace {{model.Namespace}};
-
-            [global::System.CodeDom.Compiler.GeneratedCode("AmbientContext.Generators", "{{GeneratorVersion}}")]
-            [global::System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
-            internal sealed class {{markerName}}
-            {
-            }
-
-            /// <summary>
-            /// Reads the current {{model.Name}} ambient value.
-            /// </summary>
-            [global::System.CodeDom.Compiler.GeneratedCode("AmbientContext.Generators", "{{GeneratorVersion}}")]
-            public interface {{accessorInterfaceName}}
-            {
-                bool HasCurrent { get; }
-
-                {{valueType}} Current { get; }
-
-                {{valueCurrentOrDefaultType}} CurrentOrDefault { get; }
-
-                bool TryGetCurrent({{tryGetAttribute}}out {{tryGetOutType}} value);
-            }
-
-            [global::System.CodeDom.Compiler.GeneratedCode("AmbientContext.Generators", "{{GeneratorVersion}}")]
-            [global::System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
-            internal sealed class {{accessorName}} : {{accessorInterfaceName}}
-            {
-                private readonly AmbientContextRuntime<{{markerName}}, {{valueType}}> _runtime;
-
-                internal {{accessorName}}(AmbientContextRuntime<{{markerName}}, {{valueType}}> runtime)
-                {
-                    _runtime = runtime;
-                }
-
-                public bool HasCurrent => _runtime.HasCurrent;
-
-                public {{valueType}} Current => _runtime.Current;
-
-                public {{valueCurrentOrDefaultType}} CurrentOrDefault => _runtime.CurrentOrDefault;
-
-            {{GenerateTryGetCurrent(model, tryGetAttribute, tryGetOutType)}}
-            }
-
-            /// <summary>
-            /// Runs delegates inside a scoped {{model.Name}} ambient value.
-            /// </summary>
-            [global::System.CodeDom.Compiler.GeneratedCode("AmbientContext.Generators", "{{GeneratorVersion}}")]
-            public interface {{contextInterfaceName}}
-            {
-                void {{executeMethodName}}({{valueType}} value, Action action);
-
-                TResult {{executeMethodName}}<TResult>({{valueType}} value, Func<TResult> action);
-
-                Task {{executeAsyncMethodName}}(
-                    {{valueType}} value,
-                    Func<CancellationToken, Task> action,
-                    CancellationToken cancellationToken = default);
-
-                Task<TResult> {{executeAsyncMethodName}}<TResult>(
-                    {{valueType}} value,
-                    Func<CancellationToken, Task<TResult>> action,
-                    CancellationToken cancellationToken = default);
-            }
-
-            [global::System.CodeDom.Compiler.GeneratedCode("AmbientContext.Generators", "{{GeneratorVersion}}")]
-            [global::System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
-            internal sealed class {{contextName}} : {{contextInterfaceName}}
-            {
-                private readonly AmbientContextRuntime<{{markerName}}, {{valueType}}> _runtime;
-
-                internal {{contextName}}(AmbientContextRuntime<{{markerName}}, {{valueType}}> runtime)
-                {
-                    _runtime = runtime;
-                }
-
-                public void {{executeMethodName}}({{valueType}} value, Action action)
-                {
-                    _runtime.Execute(value, action);
-                }
-
-                public TResult {{executeMethodName}}<TResult>({{valueType}} value, Func<TResult> action)
-                {
-                    return _runtime.Execute(value, action);
-                }
-
-                public Task {{executeAsyncMethodName}}(
-                    {{valueType}} value,
-                    Func<CancellationToken, Task> action,
-                    CancellationToken cancellationToken = default)
-                {
-                    return _runtime.ExecuteAsync(value, action, cancellationToken);
-                }
-
-                public Task<TResult> {{executeAsyncMethodName}}<TResult>(
-                    {{valueType}} value,
-                    Func<CancellationToken, Task<TResult>> action,
-                    CancellationToken cancellationToken = default)
-                {
-                    return _runtime.ExecuteAsync(value, action, cancellationToken);
-                }
-            }
-
-            /// <summary>
-            /// Provides dependency injection registration helpers for the {{model.Name}} ambient context.
-            /// </summary>
-            [global::System.CodeDom.Compiler.GeneratedCode("AmbientContext.Generators", "{{GeneratorVersion}}")]
-            [global::System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
-            public static class {{serviceCollectionExtensionsName}}
-            {
-                public static IServiceCollection Add{{model.Name}}Context(this IServiceCollection services)
-                {
-                    return {{model.Name}}AmbientContextRegistration.Add(services);
-                }
-            }
-
-            file static class {{model.Name}}AmbientContextRegistration
-            {
-                public static IServiceCollection Add(IServiceCollection services)
-                {
-                    services.AddAmbientContext<{{markerName}}, {{valueType}}>("{{model.Name}}");
-                    services.TryAddSingleton<{{accessorInterfaceName}}>(static provider =>
-                        new {{accessorName}}(provider.GetRequiredService<AmbientContextRuntime<{{markerName}}, {{valueType}}>>()));
-                    services.TryAddSingleton<{{contextInterfaceName}}>(static provider =>
-                        new {{contextName}}(provider.GetRequiredService<AmbientContextRuntime<{{markerName}}, {{valueType}}>>()));
-
-                    return services;
-                }
-            }
-            """;
-    }
-
-    private static string GenerateRegistrationExtensions(
-        ImmutableArray<AmbientContextModel> models,
-        AmbientContextRegistrationModel registration)
-    {
-        var registrations = new StringBuilder();
-
-        foreach (var model in models)
-        {
-            registrations.Append("            global::")
-                .Append(model.Namespace)
-                .Append('.')
-                .Append(model.Name)
-                .Append("AmbientContextServiceCollectionExtensions.Add")
-                .Append(model.Name)
-                .AppendLine("Context(services);");
-        }
-
-        return $$"""
-            // <auto-generated />
-            #nullable enable
-            #pragma warning disable CS1591
-
-            using Microsoft.Extensions.DependencyInjection;
-            using Microsoft.Extensions.Hosting;
-
-            namespace Microsoft.Extensions.DependencyInjection
-            {
-                [global::System.CodeDom.Compiler.GeneratedCode("AmbientContext.Generators", "{{GeneratorVersion}}")]
-                [global::System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
-                public static class {{registration.ServiceCollectionExtensionsName}}
-                {
-                    public static IServiceCollection {{registration.MethodName}}(this IServiceCollection services)
-                    {
-                        return AmbientContextRegistration.Add(services);
-                    }
-                }
-            }
-
-            namespace Microsoft.Extensions.Hosting
-            {
-                [global::System.CodeDom.Compiler.GeneratedCode("AmbientContext.Generators", "{{GeneratorVersion}}")]
-                [global::System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
-                public static class {{registration.HostBuilderExtensionsName}}
-                {
-                    public static IHostBuilder {{registration.MethodName}}(this IHostBuilder hostBuilder)
-                    {
-                        hostBuilder.ConfigureServices(static (_, services) =>
-                            global::Microsoft.Extensions.DependencyInjection.{{registration.ServiceCollectionExtensionsName}}.{{registration.MethodName}}(services));
-
-                        return hostBuilder;
-                    }
-                }
-            }
-
-            file static class AmbientContextRegistration
-            {
-                public static IServiceCollection Add(IServiceCollection services)
-                {
-            {{registrations}}
-                    return services;
-                }
-            }
-            """;
-    }
-
-    private static string GenerateTryGetCurrent(
-        AmbientContextModel model,
-        string tryGetAttribute,
-        string tryGetOutType)
-    {
-        if (!model.IsValueType)
-        {
-            return $$"""
-                public bool TryGetCurrent({{tryGetAttribute}}out {{tryGetOutType}} value)
-                {
-                    return _runtime.TryGetCurrent(out value);
-                }
-
-            """;
-        }
-
-        return $$"""
-                public bool TryGetCurrent(out {{tryGetOutType}} value)
-                {
-                    if (_runtime.TryGetCurrent(out var current))
-                    {
-                        value = current;
-                        return true;
-                    }
-
-                    value = default;
-                    return false;
-                }
-
-            """;
-    }
-
     private static IEnumerable<string> GetGeneratedTypeNames(AmbientContextModel model)
     {
-        yield return $"{model.Name}AmbientContextMarker";
-        yield return $"I{model.Name}Accessor";
-        yield return $"{model.Name}Accessor";
-        yield return $"I{model.Name}Context";
-        yield return $"{model.Name}Context";
-        yield return $"{model.Name}AmbientContextServiceCollectionExtensions";
+        yield return $"{model.Namespace}.{model.Name}AmbientContextMarker";
+        yield return $"{model.Namespace}.I{model.Name}Accessor";
+        yield return $"{model.Namespace}.{model.Name}Accessor";
+        yield return $"{model.Namespace}.I{model.Name}Context";
+        yield return $"{model.Namespace}.{model.Name}Context";
+        yield return $"{model.Namespace}.{model.Name}AmbientContextServiceCollectionExtensions";
+    }
+
+    private static DiagnosticModel CreateDiagnostic(
+        DiagnosticDescriptor descriptor,
+        LocationModel? location,
+        params string[] arguments)
+    {
+        return new DiagnosticModel(
+            descriptor,
+            location,
+            new EquatableArray<string>(ImmutableArray.Create(arguments)));
     }
 
     private static string GetRootNamespace(AnalyzerConfigOptionsProvider optionsProvider)
@@ -587,7 +445,7 @@ public sealed class AmbientContextGenerator : IIncrementalGenerator
                 out var rootNamespace) &&
             !string.IsNullOrWhiteSpace(rootNamespace)
             ? rootNamespace!
-            : "AmbientContext.Generated";
+            : DefaultNamespace;
     }
 
     private static object? GetNamedArgument(AttributeData attribute, string name)
@@ -613,14 +471,23 @@ public sealed class AmbientContextGenerator : IIncrementalGenerator
     private static bool IsValidNamespace(string value)
     {
         return !string.IsNullOrWhiteSpace(value) &&
-            value.Split('.').All(SyntaxFacts.IsValidIdentifier);
+            value.Split('.').All(IsPlainIdentifier);
     }
 
     private static bool IsComposableIdentifier(string? value)
     {
+        // The name is spliced into larger identifiers such as I{Name}Accessor, so an escaped name cannot work.
+        // A keyword can: "class" becomes IclassAccessor.
         return !string.IsNullOrWhiteSpace(value) &&
             value!.IndexOf('@') < 0 &&
             SyntaxFacts.IsValidIdentifier(value);
+    }
+
+    private static bool IsPlainIdentifier(string value)
+    {
+        // IsValidIdentifier accepts keywords, which are not valid namespace segments unless escaped.
+        return SyntaxFacts.IsValidIdentifier(value) &&
+            SyntaxFacts.GetKeywordKind(value) == SyntaxKind.None;
     }
 
     private static bool IsNullableValueType(ITypeSymbol symbol)
@@ -645,131 +512,51 @@ public sealed class AmbientContextGenerator : IIncrementalGenerator
     {
         if (symbol.SpecialType == SpecialType.System_Void ||
             symbol.TypeKind == TypeKind.Pointer ||
-            symbol.TypeKind == TypeKind.FunctionPointer)
+            symbol.TypeKind == TypeKind.FunctionPointer ||
+            symbol.TypeKind == TypeKind.Module)
         {
             return true;
         }
 
-        return symbol is INamedTypeSymbol { IsRefLikeType: true } ||
-            symbol is INamedTypeSymbol { IsStatic: true } ||
-            symbol.TypeKind == TypeKind.Module;
+        // Generated code lives in its own file, where a file-local type cannot be named.
+        return symbol is INamedTypeSymbol { IsRefLikeType: true } or INamedTypeSymbol { IsStatic: true } ||
+            AnyConstituentType(symbol, static type => type.IsFileLocal);
     }
 
-    private sealed class GenerationOutput
+    private static bool IsPublic(ITypeSymbol symbol)
     {
-        public static readonly GenerationOutput Empty = new(
-            ImmutableArray<GenerationItem>.Empty,
-            null);
+        return !AnyConstituentType(symbol, static type => type.DeclaredAccessibility != Accessibility.Public);
+    }
 
-        public GenerationOutput(
-            ImmutableArray<GenerationItem> items,
-            AmbientContextRegistrationModel? registration)
+    /// <summary>
+    /// Tests every named type that the value type is built from: element types, type arguments, and the types
+    /// it is nested in.
+    /// </summary>
+    private static bool AnyConstituentType(ITypeSymbol symbol, Func<INamedTypeSymbol, bool> predicate)
+    {
+        switch (symbol)
         {
-            Items = items;
-            Registration = registration;
+            case IArrayTypeSymbol array:
+                return AnyConstituentType(array.ElementType, predicate);
+            case INamedTypeSymbol named:
+                return predicate(named) ||
+                    (named.ContainingType is { } containingType && AnyConstituentType(containingType, predicate)) ||
+                    named.TypeArguments.Any(argument => AnyConstituentType(argument, predicate));
+            default:
+                return false;
         }
-
-        public ImmutableArray<GenerationItem> Items { get; }
-
-        public AmbientContextRegistrationModel? Registration { get; }
     }
 
-    private sealed class GenerationItem
+    private sealed class Declaration
     {
-        private GenerationItem(AmbientContextModel? context, Diagnostic? diagnostic)
+        public Declaration(AmbientContextModel context, LocationModel? location)
         {
             Context = context;
-            Diagnostic = diagnostic;
-        }
-
-        public AmbientContextModel? Context { get; }
-
-        public Diagnostic? Diagnostic { get; }
-
-        public static GenerationItem FromContext(AmbientContextModel context)
-        {
-            return new GenerationItem(context, null);
-        }
-
-        public static GenerationItem FromDiagnostic(Diagnostic diagnostic)
-        {
-            return new GenerationItem(null, diagnostic);
-        }
-    }
-
-    private sealed class AmbientContextDeclaration
-    {
-        private AmbientContextDeclaration(
-            AmbientContextModel? context,
-            Diagnostic? diagnostic,
-            Location? location)
-        {
-            Context = context;
-            Diagnostic = diagnostic;
             Location = location;
         }
 
-        public AmbientContextModel? Context { get; }
+        public AmbientContextModel Context { get; }
 
-        public Diagnostic? Diagnostic { get; }
-
-        public Location? Location { get; }
-
-        public static AmbientContextDeclaration Valid(
-            string name,
-            string targetNamespace,
-            string valueTypeName,
-            bool isValueType,
-            Location? location)
-        {
-            return new AmbientContextDeclaration(
-                new AmbientContextModel(name, targetNamespace, valueTypeName, isValueType),
-                null,
-                location);
-        }
-
-        public static AmbientContextDeclaration Invalid(Diagnostic diagnostic)
-        {
-            return new AmbientContextDeclaration(null, diagnostic, diagnostic.Location);
-        }
-    }
-
-    private sealed class AmbientContextModel
-    {
-        public AmbientContextModel(
-            string name,
-            string @namespace,
-            string valueTypeName,
-            bool isValueType)
-        {
-            Name = name;
-            Namespace = @namespace;
-            ValueTypeName = valueTypeName;
-            IsValueType = isValueType;
-        }
-
-        public string Name { get; }
-
-        public string Namespace { get; }
-
-        public string ValueTypeName { get; }
-
-        public bool IsValueType { get; }
-    }
-
-    private sealed class AmbientContextRegistrationModel
-    {
-        public AmbientContextRegistrationModel(string methodName)
-        {
-            MethodName = methodName;
-            ServiceCollectionExtensionsName = $"{methodName}ServiceCollectionExtensions";
-            HostBuilderExtensionsName = $"{methodName}HostBuilderExtensions";
-        }
-
-        public string MethodName { get; }
-
-        public string ServiceCollectionExtensionsName { get; }
-
-        public string HostBuilderExtensionsName { get; }
+        public LocationModel? Location { get; }
     }
 }

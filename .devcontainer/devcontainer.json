@@ -1,7 +1,17 @@
 {
   "$schema": "https://raw.githubusercontent.com/devcontainers/spec/main/schemas/devContainer.schema.json",
-  "name": "AmbientContext (.NET 10)",
-  "image": "mcr.microsoft.com/devcontainers/dotnet:10.0-noble",
+  "name": "AmbientContext (.NET 11)",
+  "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
+
+  "features": {
+    // The image carries the .NET 11 SDK from global.json. Tests and samples also run on net10.0, which
+    // needs its own runtimes.
+    "ghcr.io/devcontainers/features/dotnet:2": {
+      "version": "none",
+      "dotnetRuntimeVersions": "10.0",
+      "aspNetCoreRuntimeVersions": "10.0"
+    }
+  },
 
   "init": true,
 

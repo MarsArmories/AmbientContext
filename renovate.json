@@ -2,5 +2,25 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "local>MarsArmories/renovate-config:dotnet"
+  ],
+  "packageRules": [
+    {
+      "description": "The Roslyn version is the minimum compiler the generator and analyzer load in, not a dependency to keep current. See Directory.Packages.props.",
+      "matchPackageNames": [
+        "Microsoft.CodeAnalysis.CSharp",
+        "Microsoft.CodeAnalysis.CSharp.Workspaces"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Microsoft.Extensions majors are tied to each target framework in Directory.Packages.props.",
+      "matchPackageNames": [
+        "/^Microsoft\.Extensions\./"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    }
   ]
 }

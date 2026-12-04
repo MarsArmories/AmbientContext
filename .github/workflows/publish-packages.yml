@@ -31,6 +31,8 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
+          # global.json supplies the SDK; the tests also run on net10.0, which needs its own runtime.
+          dotnet-version: 10.0.x
 
       - name: Resolve package version from tag
         env:
@@ -55,26 +57,25 @@ jobs:
       - name: Restore
         run: |
           echo "::group::Restore"
-          dotnet restore AmbientContext.slnx
+          sh eng/ci.sh restore
           echo "::endgroup::"
 
       - name: Build
         run: |
           echo "::group::Build"
-          dotnet build AmbientContext.slnx --configuration Release --no-restore -p:Version="$PACKAGE_VERSION" -p:InformationalVersion="$PACKAGE_VERSION"
+          sh eng/ci.sh build -p:Version="$PACKAGE_VERSION" -p:InformationalVersion="$PACKAGE_VERSION"
           echo "::endgroup::"
 
       - name: Test with coverage
         run: |
           echo "::group::Test with coverage"
-          mkdir -p artifacts/test-results
-          dotnet test AmbientContext.slnx --configuration Release --no-build --coverage --coverage-output artifacts/test-results/coverage.cobertura.xml --coverage-output-format cobertura
+          sh eng/ci.sh test
           echo "::endgroup::"
 
       - name: Pack
         run: |
           echo "::group::Pack"
-          dotnet pack AmbientContext.slnx --configuration Release --no-build --output artifacts/package/release -p:Version="$PACKAGE_VERSION"
+          sh eng/ci.sh pack artifacts/package/release -p:Version="$PACKAGE_VERSION"
           echo "::endgroup::"
 
       - name: Validate package artifacts

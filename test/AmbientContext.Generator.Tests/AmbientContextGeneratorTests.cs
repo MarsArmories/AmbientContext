@@ -29,7 +29,8 @@ public sealed class AmbientContextGeneratorTests
         result.GeneratedSource.Should().Contain("internal sealed class ClientIdAmbientContextMarker");
         result.GeneratedSource.Should().Contain("internal sealed class ClientIdAccessor");
         result.GeneratedSource.Should().Contain("internal sealed class ClientIdContext");
-        result.GeneratedSource.Should().Contain("public static IServiceCollection AddClientIdContext");
+        result.GeneratedSource.Should().Contain(
+            "public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddClientIdContext(");
         result.GeneratedSource.Should().NotContain("ValueTask");
     }
 
@@ -50,7 +51,7 @@ public sealed class AmbientContextGeneratorTests
 
         referenceResult.GeneratedSource.Should().Contain("string? CurrentOrDefault");
         referenceResult.GeneratedSource.Should().Contain(
-            "bool TryGetCurrent([NotNullWhen(true)] out string? value)");
+            "bool TryGetCurrent([global::System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? value)");
         valueResult.GeneratedSource.Should().Contain("global::System.Guid? CurrentOrDefault");
         valueResult.GeneratedSource.Should().Contain(
             "bool TryGetCurrent(out global::System.Guid value)");
@@ -84,9 +85,11 @@ public sealed class AmbientContextGeneratorTests
 
         result.Diagnostics.Should().BeEmpty();
         result.GeneratedSource.Should().Contain(
-            "public static IServiceCollection AddMyAppAmbientContexts(this IServiceCollection services)");
+            "public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddMyAppAmbientContexts(");
         result.GeneratedSource.Should().Contain(
-            "public static IHostBuilder AddMyAppAmbientContexts(this IHostBuilder hostBuilder)");
+            "public static global::Microsoft.Extensions.Hosting.IHostBuilder AddMyAppAmbientContexts(");
+        result.GeneratedSource.Should().Contain(
+            "public static TBuilder AddMyAppAmbientContexts<TBuilder>(this TBuilder builder)");
         result.GeneratedSource.Should().Contain(
             "global::MyApp.Contexts.ClientIdAmbientContextServiceCollectionExtensions.AddClientIdContext(services);");
         result.GeneratedSource.Should().Contain(
@@ -357,14 +360,304 @@ public sealed class AmbientContextGeneratorTests
             .BeEmpty();
     }
 
-    private static GeneratorResult RunGenerator(string source)
+    [TestMethod]
+    [DataRow("typeof(MyApp.TenantInfo)")]
+    [DataRow("typeof(System.Collections.Generic.List<MyApp.TenantInfo>)")]
+    [DataRow("typeof(MyApp.TenantInfo[])")]
+    [DataRow("typeof(MyApp.Outer.Nested)")]
+    public void Generates_internal_contracts_for_a_value_type_that_is_not_public(string valueType)
+    {
+        var result = RunGenerator($$"""
+            using AmbientContext.Abstractions;
+
+            [assembly: AmbientContext({{valueType}}, "Tenant", Namespace = "MyApp.Contexts")]
+
+            namespace MyApp;
+
+            record TenantInfo(string Id);
+
+            class Outer
+            {
+                public sealed class Nested
+                {
+                }
+            }
+            """);
+
+        result.Diagnostics.Should().BeEmpty();
+        result.GeneratedSource.Should().Contain("internal interface ITenantAccessor");
+        result.GeneratedSource.Should().Contain("internal interface ITenantContext");
+        result.GeneratedSource.Should().Contain("public static class TenantAmbientContextServiceCollectionExtensions");
+    }
+
+    [TestMethod]
+    public void Generated_code_compiles_when_consumer_types_shadow_framework_names()
+    {
+        var result = RunGenerator("""
+            using AmbientContext.Abstractions;
+
+            [assembly: AmbientContextRegistration("AddMyAppAmbientContexts")]
+            [assembly: AmbientContext(typeof(string), "TenantId", Namespace = "MyApp")]
+            [assembly: AmbientContext(typeof(System.Guid), "ClientId", Namespace = "MyApp")]
+
+            namespace MyApp
+            {
+                public sealed class Task { }
+                public sealed class Action { }
+                public sealed class Func { }
+                public sealed class CancellationToken { }
+                public sealed class IServiceCollection { }
+                public sealed class AmbientContextRuntime { }
+                public sealed class NotNullWhen { }
+            }
+
+            namespace MyApp.System { public sealed class Placeholder { } }
+            namespace MyApp.Microsoft { public sealed class Placeholder { } }
+            namespace MyApp.AmbientContext { public sealed class Placeholder { } }
+            """);
+
+        result.Diagnostics.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public void Rejects_context_names_that_differ_only_by_case()
+    {
+        var result = RunGenerator("""
+            using AmbientContext.Abstractions;
+
+            [assembly: AmbientContext(typeof(string), "ClientId")]
+            [assembly: AmbientContext(typeof(string), "clientid")]
+            """);
+
+        // CS8785 would mean the generator crashed on the duplicate generated file name instead of reporting it.
+        result.Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAACGEN002", "MAACGEN002");
+        result.GeneratedSource.Should().BeEmpty();
+    }
+
+    [TestMethod]
+    public void Rejects_contexts_whose_generated_type_names_collide_with_each_other()
+    {
+        var result = RunGenerator("""
+            using AmbientContext.Abstractions;
+
+            [assembly: AmbientContext(typeof(string), "Foo")]
+            [assembly: AmbientContext(typeof(string), "IFoo")]
+            [assembly: AmbientContext(typeof(string), "Bar")]
+            """);
+
+        result.Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAACGEN008", "MAACGEN008");
+        result.GeneratedSource.Should().Contain("interface IBarAccessor");
+    }
+
+    [TestMethod]
+    public void Rejects_namespace_with_a_keyword_segment()
+    {
+        var result = RunGenerator("""
+            using AmbientContext.Abstractions;
+
+            [assembly: AmbientContext(typeof(string), "TenantId", Namespace = "MyApp.event")]
+            """);
+
+        result.Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAACGEN006");
+    }
+
+    [TestMethod]
+    public void Rejects_file_local_value_type()
+    {
+        var result = RunGenerator("""
+            using AmbientContext.Abstractions;
+
+            [assembly: AmbientContext(typeof(Hidden), "Hidden")]
+
+            file sealed class Hidden
+            {
+            }
+            """);
+
+        result.Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAACGEN004");
+    }
+
+    [TestMethod]
+    public void Public_accessibility_rejects_a_value_type_that_is_not_public()
+    {
+        var result = RunGenerator("""
+            using AmbientContext.Abstractions;
+
+            [assembly: AmbientContext(
+                typeof(MyApp.TenantInfo),
+                "Tenant",
+                Namespace = "MyApp.Contexts",
+                Accessibility = AmbientContextAccessibility.Public)]
+
+            namespace MyApp;
+
+            record TenantInfo(string Id);
+            """);
+
+        // Without the explicit request this would quietly generate internal interfaces.
+        result.Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAACGEN012");
+    }
+
+    [TestMethod]
+    public void Internal_accessibility_generates_nothing_public()
+    {
+        var result = RunGenerator("""
+            using AmbientContext.Abstractions;
+
+            [assembly: AmbientContext(
+                typeof(string),
+                "TenantId",
+                Namespace = "MyApp.Contexts",
+                Accessibility = AmbientContextAccessibility.Internal)]
+            """);
+
+        result.Diagnostics.Should().BeEmpty();
+        result.GeneratedSource.Should().Contain("internal interface ITenantIdAccessor");
+        result.GeneratedSource.Should().Contain("internal static class TenantIdAmbientContextServiceCollectionExtensions");
+        result.GeneratedSource.Should().NotContain("public interface");
+        result.GeneratedSource.Should().NotContain("public static class");
+    }
+
+    [TestMethod]
+    public void Aggregate_registration_can_be_generated_into_a_declared_namespace()
+    {
+        var result = RunGenerator("""
+            using AmbientContext.Abstractions;
+            using Microsoft.Extensions.Hosting;
+            using MyApp.Registration;
+
+            [assembly: AmbientContextRegistration("AddMyAppAmbientContexts", Namespace = "MyApp.Registration")]
+            [assembly: AmbientContext(typeof(string), "TenantId", Namespace = "MyApp.Contexts")]
+
+            public static class Startup
+            {
+                public static void Configure(HostApplicationBuilder builder)
+                {
+                    builder.Services.AddMyAppAmbientContexts();
+                    builder.AddMyAppAmbientContexts();
+                }
+            }
+            """);
+
+        result.Diagnostics.Should().BeEmpty();
+        result.GeneratedSource.Should().Contain("namespace MyApp.Registration");
+        result.GeneratedSource.Should().NotContain("namespace Microsoft.Extensions");
+    }
+
+    [TestMethod]
+    public void Rejects_invalid_registration_namespace()
+    {
+        var result = RunGenerator("""
+            using AmbientContext.Abstractions;
+
+            [assembly: AmbientContextRegistration("AddAll", Namespace = "Not-A.Namespace")]
+            [assembly: AmbientContext(typeof(string), "TenantId")]
+            """);
+
+        result.Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAACGEN013");
+    }
+
+    [TestMethod]
+    public void Same_context_in_a_referenced_library_does_not_collide()
+    {
+        const string Declaration = """
+            using AmbientContext.Abstractions;
+
+            [assembly: AmbientContext(typeof(string), "ClientId", Namespace = "Contoso.Ambient")]
+            """;
+        var library = CompileLibrary("Library", Declaration);
+
+        var result = RunGenerator(Declaration, library);
+
+        // Not a collision, but worth a warning: the two declarations are separate contexts.
+        result.Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAACGEN014");
+        result.GeneratedSource.Should().Contain("interface IClientIdAccessor");
+    }
+
+    [TestMethod]
+    public void Unrelated_edits_do_not_regenerate_sources()
+    {
+        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+        var compilation = CSharpCompilation.Create(
+            "AmbientContext.GeneratorTest",
+            new[]
+            {
+                CSharpSyntaxTree.ParseText(
+                    """
+                    using AmbientContext.Abstractions;
+
+                    [assembly: AmbientContextRegistration("AddAll")]
+                    [assembly: AmbientContext(typeof(string), "TenantId")]
+                    [assembly: AmbientContext(typeof(string), "Broken-Name")]
+                    """,
+                    parseOptions)
+            },
+            GetReferences(),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            new[] { new AmbientContextGenerator().AsSourceGenerator() },
+            parseOptions: parseOptions,
+            driverOptions: new GeneratorDriverOptions(
+                IncrementalGeneratorOutputKind.None,
+                trackIncrementalGeneratorSteps: true));
+
+        driver = driver.RunGenerators(compilation);
+        var edited = compilation.AddSyntaxTrees(
+            CSharpSyntaxTree.ParseText("public sealed class Unrelated { }", parseOptions));
+        var result = driver.RunGenerators(edited).GetRunResult().Results.Should().ContainSingle().Which;
+
+        // The model is rebuilt for the new compilation but compares equal, so nothing downstream runs again.
+        result.TrackedSteps["AmbientContextModel"]
+            .SelectMany(step => step.Outputs)
+            .Select(output => output.Reason)
+            .Should().OnlyContain(reason => reason == IncrementalStepRunReason.Unchanged);
+        result.TrackedOutputSteps
+            .SelectMany(steps => steps.Value)
+            .SelectMany(step => step.Outputs)
+            .Select(output => output.Reason)
+            .Should().OnlyContain(reason => reason == IncrementalStepRunReason.Cached);
+        result.GeneratedSources.Should().HaveCount(2);
+        result.Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("MAACGEN001");
+    }
+
+    [TestMethod]
+    public void Aggregate_registration_omits_host_overloads_when_hosting_is_not_referenced()
+    {
+        var withoutHosting = GetReferences().Where(reference =>
+            !Path.GetFileName(reference.Display!).StartsWith("Microsoft.Extensions.Hosting", StringComparison.Ordinal));
+
+        var result = RunGenerator(
+            """
+            using AmbientContext.Abstractions;
+            using Microsoft.Extensions.DependencyInjection;
+
+            [assembly: AmbientContextRegistration("AddMyAppAmbientContexts")]
+            [assembly: AmbientContext(typeof(string), "TenantId", Namespace = "MyApp.Contexts")]
+
+            public static class Startup
+            {
+                public static void Configure(IServiceCollection services) => services.AddMyAppAmbientContexts();
+            }
+            """,
+            withoutHosting);
+
+        result.Diagnostics.Should().BeEmpty();
+        result.GeneratedSource.Should().NotContain("Microsoft.Extensions.Hosting");
+    }
+
+    private static GeneratorResult RunGenerator(string source, params MetadataReference[] additionalReferences)
+    {
+        return RunGenerator(source, GetReferences().Concat(additionalReferences));
+    }
+
+    private static GeneratorResult RunGenerator(string source, IEnumerable<MetadataReference> references)
     {
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         var sourceTree = CSharpSyntaxTree.ParseText(source, parseOptions);
         var compilation = CSharpCompilation.Create(
             "AmbientContext.GeneratorTest",
             new[] { sourceTree },
-            GetReferences(),
+            references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         var driver = CSharpGeneratorDriver.Create(
             new[] { new AmbientContextGenerator().AsSourceGenerator() },
@@ -420,7 +713,16 @@ public sealed class AmbientContextGeneratorTests
         return MetadataReference.CreateFromImage(stream.ToArray());
     }
 
-    private static IEnumerable<MetadataReference> GetReferences()
+    // Loaded once per test process. Creating the references anew for every test re-reads the metadata of
+    // every framework assembly, which costs enough memory across parallel test processes to exhaust a CI runner.
+    private static readonly MetadataReference[] s_references = LoadReferences().ToArray();
+
+    internal static MetadataReference[] GetReferences()
+    {
+        return s_references;
+    }
+
+    private static IEnumerable<MetadataReference> LoadReferences()
     {
         var trustedPlatformAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
             .Split(Path.PathSeparator)

@@ -15,7 +15,7 @@ internal static class AmbientContextDiagnosticDescriptors
     public static readonly DiagnosticDescriptor DuplicateName = new(
         "MAACGEN002",
         "Duplicate ambient context name",
-        "Ambient context name '{0}' is declared more than once",
+        "Ambient context name '{0}' is declared more than once; names that differ only by case count as the same name",
         "AmbientContext",
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -63,7 +63,7 @@ internal static class AmbientContextDiagnosticDescriptors
     public static readonly DiagnosticDescriptor GeneratedNameCollision = new(
         "MAACGEN008",
         "Generated ambient context name collision",
-        "AmbientContext cannot generate '{0}' because that type already exists",
+        "AmbientContext cannot generate '{0}' because that type already exists or is generated for another ambient context",
         "AmbientContext",
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
